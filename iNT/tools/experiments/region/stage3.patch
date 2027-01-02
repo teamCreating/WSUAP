@@ -1,0 +1,168 @@
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -368,6 +368,7 @@
+     X1Window x1_window;
+     bool x1_profile, x1_trace, x1_window_first;
+     bool x1_hot, x1_arc, x1_pic, x1_metadata;
++    bool x1_carry, x1_arc_link, x1_dispatch;
+     bool iuwp_budget;
+     bool iuwp_local_stop;
+     const void *iuwp_stable_tlb;
+--- a/qemu/softmmu/memory.c
++++ b/qemu/softmmu/memory.c
+@@ -46,6 +46,10 @@
+ void iuwp_enable_identity_ram(struct uc_struct *uc)
+ {
+     uc->iuwp_identity_ram = true;
++    bool stage3 = x1_setting("IUWP_X1_STAGE3", false);
++    uc->x1_carry = x1_setting("IUWP_X1_CARRY", stage3);
++    uc->x1_arc_link = x1_setting("IUWP_X1_ARC_LINK", stage3);
++    uc->x1_dispatch = x1_setting("IUWP_X1_DISPATCH", stage3);
+     bool stage2 = x1_setting("IUWP_X1_STAGE2", false);
+     uc->x1_hot = x1_setting("IUWP_X1_HOT", stage2);
+     uc->x1_arc = x1_setting("IUWP_X1_ARC", stage2);
+--- a/qemu/tcg/tcg.c
++++ b/qemu/tcg/tcg.c
+@@ -1203,6 +1203,7 @@
+     case INDEX_op_iuwp_check_exit:
+     case INDEX_op_insn_start:
+     case INDEX_op_exit_tb:
++    case INDEX_op_x1_dispatch:
+     case INDEX_op_iuwp_indirect:
+     case INDEX_op_goto_tb:
+     case INDEX_op_qemu_ld_i32:
+@@ -2253,6 +2254,7 @@
+
+         case INDEX_op_br:
+         case INDEX_op_exit_tb:
++        case INDEX_op_x1_dispatch:
+         case INDEX_op_goto_ptr:
+             /* Unconditional branches; everything following is dead.  */
+             dead = true;
+@@ -3606,6 +3608,21 @@
+                        new_args, const_args);
+     } else {
+         tcg_out_op(s, op->opc, new_args, const_args);
++        /* CMP/TEST and Jcc preserve the entire checked operand. The
++         * unique folded label has no other predecessors. A fall-through
++         * can import it only if no bytes or labels intervene. */
++        if (op->opc == INDEX_op_brcond_i64 && s->uc->x1_carry &&
++            s->iuwp_entry_poll && !s->native_in && !s->native_out &&
++            !const_args[0] && new_args[0] == TCG_REG_RBX) {
++            TCGTemp *src = arg_temp(op->args[0]);
++            uintptr_t off = src->mem_offset - offsetof(CPUARMState, xregs);
++            if (off < 31 * 8 && !(off & 7) && src == tcgv_i64_temp(s, s->cpu_X[off / 8])) {
++                s->iuwp_stored = 1 + off / 8;
++                s->iuwp_store_end = s->code_ptr;
++                if (arg_label(op->args[3]) == s->iuwp_cond_label && s->iuwp_cond_offset)
++                    s->lookup.conditional_input = s->iuwp_stored;
++            }
++        }
+     }
+
+     /* move the outputs in the correct register if needed */
+@@ -3960,6 +3977,7 @@
+ int tcg_gen_code(TCGContext *s, TranslationBlock *tb)
+ {
+     s->lookup.emitting = tb;
++    s->lookup.conditional_input = 0;
+     tb->iuwp_resume = 0;
+     tb->iuwp_input = tb->iuwp_skip = 0;
+     tb->iuwp_output[0] = tb->iuwp_output[1] = 0;
+@@ -4033,18 +4051,27 @@
+                 if (op->opc == INDEX_op_insn_start || op->opc == INDEX_op_movi_i64) {
+                     continue;
+                 }
++                bool carry = s->uc->x1_carry && !s->native_in && !s->native_out;
++                bool guard = carry && op->opc == INDEX_op_brcond_i64;
+                 if (op->opc == INDEX_op_add_i64 || op->opc == INDEX_op_sub_i64 ||
+                     op->opc == INDEX_op_xor_i64 || op->opc == INDEX_op_and_i64 ||
+-                    op->opc == INDEX_op_or_i64 || op->opc == INDEX_op_mov_i64) {
+-                    TCGTemp *src = arg_temp(op->args[1]);
++                    op->opc == INDEX_op_or_i64 || op->opc == INDEX_op_mov_i64 ||
++                    guard || (carry && (op->opc == INDEX_op_ext32u_i64 ||
++                                       op->opc == INDEX_op_shr_i64 ||
++                                       op->opc == INDEX_op_shl_i64))) {
++                    TCGTemp *src = arg_temp(op->args[guard ? 0 : 1]);
+                     if (src->val_type == TEMP_VAL_MEM && src->mem_base &&
+                         src->mem_base->reg == TCG_AREG0 && src->type == TCG_TYPE_I64) {
+                         for (int reg = 0; reg < 31; ++reg) {
+                             if (src == tcgv_i64_temp(s, s->cpu_X[reg])) {
++                                /* Normal entries cancel the post-load counter.
++                                 * Only linked skips leave a positive delta. */
++                                if (carry) x1_metric(s, X1_M_carry_skip, -1);
+                                 temp_load(s, src, (TCGRegSet)1 << TCG_REG_RBX,
+                                           s->reserved_regs, 0);
+                                 tb->iuwp_input = 1 + reg;
+                                 tb->iuwp_skip = tcg_current_code_size(s);
++                                if (carry) x1_metric(s, X1_M_carry_skip, 1);
+                                 break;
+                             }
+                         }
+--- a/qemu/tcg/i386/tcg-target.inc.c
++++ b/qemu/tcg/i386/tcg-target.inc.c
+@@ -2582,6 +2582,10 @@
+             tcg_out_jmp(s, s->tb_ret_addr);
+         }
+         break;
++    case INDEX_op_x1_dispatch:
++        x1_metric(s, X1_M_dispatch_probe, 1);
++        tcg_out_jmp(s, s->lookup.dispatch);
++        break;
+     case INDEX_op_iuwp_indirect:
+         iuwp_emit_indirect(s, a0, (TranslationBlock *)a1);
+         break;
+@@ -2594,6 +2598,8 @@
+                 /* Reset to the normal PC write and exit_tb stub. On a
+                  * hit the taken edge skips a second jump entirely. */
+                 s->tb_jmp_insn_offset[a0] = s->iuwp_cond_offset;
++                if (s->lookup.conditional_input)
++                    s->lookup.emitting->iuwp_output[a0] = s->lookup.conditional_input;
+                 ++iuwp_cond_sites;
+             } else {
+                 TranslationBlock *site = s->lookup.emitting;
+@@ -4096,6 +4102,8 @@
+      & ~(TCG_TARGET_STACK_ALIGN - 1))
+
+ /* Generate global QEMU prologue and epilogue code */
++#include "x1-dispatch.inc"
++
+ void *iuwp_poll_tb(CPUArchState *, const TranslationBlock *, uint64_t *);
+
+ static void tcg_target_qemu_prologue(TCGContext *s)
+@@ -4162,6 +4170,7 @@
+     tcg_out_ld(s, TCG_TYPE_I64, TCG_REG_RBX, TCG_REG_ESP,
+                TCG_TARGET_CALL_STACK_OFFSET);
+     tcg_out_modrm(s, OPC_GRP5, EXT5_JMPN_Ev, TCG_REG_RAX);
++    x1_emit_dispatch(s);
+ }
+
+ static void tcg_out_nop_fill(tcg_insn_unit *p, int count)
+--- a/qemu/tcg/tcg-op.c
++++ b/qemu/tcg/tcg-op.c
+@@ -2775,6 +2775,15 @@
+ #if TCG_TARGET_HAS_goto_ptr
+         TCGv_ptr ptr;
+
++        /* The register branch decoder has already established the PC,
++         * authentication result and BTYPE. Keep the PIC when requested. */
++        if (kind && tcg_ctx->uc->x1_dispatch && tcg_ctx->iuwp_entry_poll &&
++            !tcg_ctx->native_in && !tcg_ctx->native_out &&
++            !tcg_ctx->uc->iuwp_dispatch_stats &&
++            !(tcg_ctx->uc->x1_pic && (kind == X1_MESSAGE || kind == X1_RETURN))) {
++            tcg_emit_op(tcg_ctx, INDEX_op_x1_dispatch);
++            return;
++        }
+         ptr = tcg_temp_new_ptr(tcg_ctx);
+         if ((kind == X1_MESSAGE || kind == X1_RETURN) &&
+             tcg_ctx->uc->x1_pic && tcg_ctx->iuwp_entry_poll &&
+--- a/qemu/include/tcg/tcg-opc.h
++++ b/qemu/include/tcg/tcg-opc.h
+@@ -220,6 +220,7 @@
+ DEF(insn_start, 0, 0, TLADDR_ARGS * TARGET_INSN_START_WORDS,
+     TCG_OPF_NOT_PRESENT)
+ DEF(exit_tb, 0, 0, 1, TCG_OPF_BB_EXIT | TCG_OPF_BB_END)
++DEF(x1_dispatch, 0, 0, 0, TCG_OPF_BB_EXIT | TCG_OPF_BB_END)
+ DEF(iuwp_indirect, 0, 1, 1, TCG_OPF_BB_EXIT | TCG_OPF_BB_END)
+ DEF(goto_tb, 0, 0, 1, TCG_OPF_BB_EXIT | TCG_OPF_BB_END)
+ DEF(goto_ptr, 0, 1, 0,

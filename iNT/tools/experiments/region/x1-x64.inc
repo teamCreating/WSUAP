@@ -6,7 +6,7 @@
  */
 enum X1Label {
     L_HIT, L_HIT_STOP, L_ZERO, L_SLOW, L_CMP, L_FLAGS, L_DONE, L_MEMORY,
-    L_SCAN, L_VICTIM, L_RESOLVED, L_COUNT
+    L_SCAN, L_VICTIM, L_RESOLVED, L_RETURN_POLL, L_COUNT
 };
 typedef struct {
     uint8_t *bytes;
@@ -206,20 +206,27 @@ static unsigned x1_generate_field(uint8_t *out, const X1Key *k)
     X1Emitter code = { .bytes = out, .profile = k->profile };
     X1Emitter *b = &code;
     uint32_t first = k->words[0], second = k->words[1];
-    if (k->kind == X1_COMPARE_EXCHANGE || k->kind == X1_ARC) {
+    bool joined = k->kind == X1_ARC_LINK;
+    bool arc = k->kind == X1_ARC || joined;
+    if (k->kind == X1_COMPARE_EXCHANGE || arc) {
         unsigned old = (first >> 16) & 31, tmp = first & 31;
         x1_gpr(b, 0x8b, X1_LEFT, (second >> 5) & 31);
         x1_translate_field(b, k, true);
         x1_charge(b, k, 1, 4, L_SLOW);
+        if (joined) {
+            /* Keep the prospective RET charge in R11D across the CAS.
+             * The collision arm commits only the first four instructions. */
+            X1_OP(0x44, 0x8d, 0x98); x1_u32(b, (1u << 16) | 1);
+        }
         x1_gpr(b, 0x8b, X1_RIGHT, old);
         x1_gpr(b, 0x8b, X1_TMP, second & 31);
-        if (k->kind == X1_ARC) {
+        if (arc) {
             x1_count(b, X1_CAS);
             x1_trace_metric(b, X1_M_leaf_store, 1);
         }
         X1_OP(0x4c, 0x89, 0xc8,                      /* rax = saved value */
               0xf0, 0x4d, 0x0f, 0xb1, 0x10);         /* lock cmpxchg [r8],r10 */
-        if (k->kind == X1_ARC) {
+        if (arc) {
             /* MOV preserves the hardware equality result. On a mismatch
              * ARM CMP needs observed - saved, the reverse of CMPXCHG. */
             X1_OP(0x48, 0x89, 0x81);
@@ -227,14 +234,14 @@ static unsigned x1_generate_field(uint8_t *out, const X1Key *k)
             x1_jump(b, 0x84, L_HIT);
         }
         X1_OP(0x49, 0x89, 0xc0);                     /* r8 = observed */
-        if (k->kind != X1_ARC) {
+        if (!arc) {
             x1_gpr(b, 0x89, X1_LEFT, tmp);
             x1_count(b, X1_CAS);
         }
         X1_OP(0x4d, 0x29, 0xc8);                     /* compare observed,saved */
         x1_sub_flags(b, k);
         /* x1_sub_flags ends in OR of the two halves of the difference. */
-        if (k->kind != X1_ARC) x1_jump(b, 0x84, L_HIT);
+        if (!arc) x1_jump(b, 0x84, L_HIT);
         x1_count(b, X1_COLLISION);
     } else {
         x1_gpr(b, 0x8b, X1_LEFT, (first >> 5) & 31);
@@ -250,7 +257,7 @@ static unsigned x1_generate_field(uint8_t *out, const X1Key *k)
     x1_exit_id(b, X1_MISS);
     x1_jump(b, 0, L_DONE);
     b->label[L_HIT] = b->size;
-    if (k->kind == X1_ARC) {
+    if (arc) {
         /* CAS success fixes the following CMP to equal, including C.
          * The slow and mismatched cases still report the observed word. */
         x1_trace_metric(b, X1_M_arc_equal, 1);
@@ -259,9 +266,25 @@ static unsigned x1_generate_field(uint8_t *out, const X1Key *k)
         X1_OP(0x89, 0x81); x1_u32(b, k->vf);
         X1_OP(0x89, 0x81); x1_u32(b, k->zf);
         X1_OP(0xff, 0xc0, 0x89, 0x81); x1_u32(b, k->cf);
+        if (joined) {
+            /* A stop may arrive during the atomic update. A poll at the
+             * RET must see the completed CAS and the exact equal flags. */
+            X1_OP(0x44, 0x0f, 0xb7, 0x91); x1_u32(b, k->stop);
+            X1_OP(0x45, 0x09, 0xda, 0x41, 0xf7, 0xc2); x1_u32(b, 0x80008000u);
+            x1_jump(b, 0x85, L_RETURN_POLL);
+            X1_OP(0x44, 0x89, 0x99); x1_u32(b, k->budget);
+            x1_trace_metric(b, X1_M_arc_return, 1);
+            x1_trace_metric(b, X1_M_arc_link, 1);
+        }
     }
     x1_exit_id(b, X1_HIT);
     x1_jump(b, 0, L_DONE);
+    if (joined) {
+        b->label[L_RETURN_POLL] = b->size;
+        x1_trace_metric(b, X1_M_arc_link_poll, 1);
+        x1_exit_id(b, X1_RETURN_POLL);
+        x1_jump(b, 0, L_DONE);
+    }
     b->label[L_MEMORY] = b->size;
     x1_count(b, X1_MEMORY_EXIT);
     if (b->profile) x1_jump(b, 0, L_HIT_STOP);

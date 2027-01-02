@@ -19,6 +19,7 @@ STAGE2 = set("""promote hot_compile hot_taken hot_fall hot_constant hot_elide ho
 tier_poll arc_equal arc_return pic pic_hit predicted returns messages message_hit
 metadata metadata_retry witness witness_tail""".split())
 TUNED = {"metadata_victim"}
+STAGE3 = {"carry_skip", "arc_link", "arc_link_poll", "dispatch_probe", "dispatch_miss"}
 
 
 def snapshots(text):
@@ -35,13 +36,20 @@ def snapshots(text):
             if key in point or not value.isdecimal():
                 raise ValueError("Invalid counter")
             point[key] = int(value)
-        if point.keys() not in (FIELDS, FIELDS | STAGE2, FIELDS | STAGE2 | TUNED) or (
+        if point.keys() not in (FIELDS, FIELDS | STAGE2, FIELDS | STAGE2 | TUNED,
+                                FIELDS | STAGE2 | TUNED | STAGE3) or (
                 readings and (point.keys() != readings[-1].keys() or
                               any(point[k] < readings[-1][k] for k in point))):
             raise ValueError("Missing or decreasing counter")
         # A mistake at a single paint marker can disappear when totals
         # are aggregated over the whole action. Check every delta first.
         prior = readings[-1] if readings else Counter()
+        if "arc_link" in point:
+            d = {k: point[k] - prior[k] for k in STAGE3 | {"arc_return", "arc_equal", "blocks"}}
+            if (d["arc_link"] > d["arc_return"] or d["carry_skip"] > d["blocks"] or
+                    d["arc_link"] + d["arc_link_poll"] > d["arc_equal"] or
+                    d["dispatch_miss"] > d["dispatch_probe"]):
+                raise ValueError("Inconsistent stage three counters")
         if "pic" in point:
             d = {k: point[k] - prior[k] for k in STAGE2 | {"cas"}}
             if "metadata_victim" in point and (
@@ -133,9 +141,11 @@ def capture(args, cases, passes):
     for mode in passes:
         args.markers_only = mode == "swift"
         setting = "IUWP_PROFILE_GUEST" if args.markers_only else "IUWP_X1_PROFILE"
-        settings = {setting: "1", **switches("O" if args.defaults or args.stage2 else "R")}
+        settings = {setting: "1", **switches("O" if args.defaults or args.stage2 or args.stage3 else "R")}
         if args.stage2:
             settings["IUWP_X1_STAGE2"] = "1"
+        if args.stage3:
+            settings["IUWP_X1_STAGE3"] = "1"
         for i, case in enumerate(cases):
             path = args.directory / f"{mode}-{i}.log"
             _, submits, _ = record(args, case, args.region, path, settings)
@@ -156,9 +166,11 @@ def main():
                        help="collect only the counter control with all experimental paths off")
     modes.add_argument("--stage2", action="store_true",
                        help="collect only stage two counters with Fastmem and register chains off")
+    modes.add_argument("--stage3", action="store_true",
+                       help="collect register carry, linked ARC and shared dispatch counters")
     args = parser.parse_args()
     cases = json.loads(args.cases.read_text(encoding="utf-8"))
-    passes = ("flow",) if args.defaults or args.stage2 else ("flow", "swift")
+    passes = ("flow",) if args.defaults or args.stage2 or args.stage3 else ("flow", "swift")
     if args.region:
         if not args.inputs:
             parser.error("Recording requires --inputs")
@@ -171,14 +183,16 @@ def main():
             path = args.directory / f"{name}-{i}.log"
             text = path.read_text(encoding="utf-8")
             rows.extend(flow_rows(case, text) if name == "flow" else sample_rows(case, text, index))
-        if (args.defaults or args.stage2) and any(
+        if (args.defaults or args.stage2 or args.stage3) and any(
                 r["trace"] or r["load_fast"] or r["store_fast"] or r["atomic_fast"] for r in rows):
             raise ValueError("Unexpected stage one fast path")
-        if args.defaults and any(r.get(k) for r in rows for k in STAGE2 | TUNED):
-            raise ValueError("Unexpected stage two activity in defaults control")
+        if args.defaults and any(r.get(k) for r in rows for k in STAGE2 | TUNED | STAGE3):
+            raise ValueError("Unexpected experimental activity in defaults control")
         if args.stage2 and any(not STAGE2.issubset(r) for r in rows):
             raise ValueError("Missing stage two instrumentation")
-        suffix = "defaults" if args.defaults else "stage2" if args.stage2 else name
+        if args.stage3 and any(not STAGE3.issubset(r) for r in rows):
+            raise ValueError("Missing stage three instrumentation")
+        suffix = "defaults" if args.defaults else "stage2" if args.stage2 else "stage3" if args.stage3 else name
         write(Path(f"{args.output}-{suffix}.csv"), rows)
 
 

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,7 +51,8 @@ def record(args, case, host, target, settings=None, run=subprocess.run):
                 "IUWP_PROFILE_GUEST", "IUWP_REGION_CACHE", "IUWP_REGION_STATS",
                 "IUWP_X1_PROFILE", "IUWP_X1_FASTMEM", "IUWP_X1_REGISTERS",
                 "IUWP_X1_WINDOW_FIRST", "IUWP_X1_STAGE2", "IUWP_X1_HOT",
-                "IUWP_X1_ARC", "IUWP_X1_PIC", "IUWP_X1_METADATA"):
+                "IUWP_X1_ARC", "IUWP_X1_PIC", "IUWP_X1_METADATA", "IUWP_X1_STAGE3",
+                "IUWP_X1_CARRY", "IUWP_X1_ARC_LINK", "IUWP_X1_DISPATCH"):
         env.pop(key, None)
     if args.markers_only:
         env.pop("IUWP_PROFILE_PHASES", None)
@@ -82,6 +84,10 @@ def record(args, case, host, target, settings=None, run=subprocess.run):
         with Image.open(bmp) as frame:
             digest = hashlib.sha256(frame.convert("RGB").tobytes()).hexdigest()
             if frame.size != tuple(map(int, case["display"].split("x"))) or digest != case["rgb"]:
+                # The temporary library is removed on exit. Retain a mismatch
+                # beside the private log so a failing run can be diagnosed.
+                if getattr(args, "keep_mismatch", False):
+                    shutil.copyfile(bmp, target.with_suffix(".mismatch.bmp"))
                 raise ValueError(f"Unexpected final pixels {digest}, see {target}")
         if args.markers_only:
             count = sum(line.startswith(b"iUWPFrame ") and line.endswith(b" submit")

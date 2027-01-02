@@ -314,13 +314,19 @@ static void dispatch(unsigned kind, unsigned seed, unsigned klass, bool invalida
 #include "check-fields.inc"
 #include "check-stage1.inc"
 #include "check-stage2.inc"
+#include "check-stage3.inc"
 
 int main(int argc, char **argv) {
     const char *settings[] = {"IUWP_X1_STAGE2", "IUWP_X1_HOT", "IUWP_X1_ARC", "IUWP_X1_PIC",
                               "IUWP_X1_METADATA", "IUWP_X1_PROFILE", "IUWP_X1_FASTMEM",
-                              "IUWP_X1_REGISTERS", "IUWP_X1_WINDOW_FIRST"};
+                              "IUWP_X1_REGISTERS", "IUWP_X1_WINDOW_FIRST", "IUWP_X1_STAGE3",
+                              "IUWP_X1_CARRY", "IUWP_X1_ARC_LINK", "IUWP_X1_DISPATCH"};
     for (unsigned i = 0; i < sizeof settings / sizeof *settings; ++i)
         REQUIRE(!_putenv_s(settings[i], ""));
+    if (argc == 2 && !strcmp(argv[1], "stage3")) {
+        check_stage3();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "stage2")) {
         check_stage2();
         return 0;

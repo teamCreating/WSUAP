@@ -98,6 +98,22 @@ input hashes, job CPU time and background load. [tuning_report.py](tuning_report
 checks the complete schedule before forming paired contrasts. Use the
 [small loops](bench-tuning.c) separately to check which paths a change affects.
 
+## Stage three on x64
+
+The [SwiftUI comparison](../../../../docs/ios-x1-stage3.md) includes the
+prior executable, same-build controls, Unicorn and WSM. Use
+`IUWP_X1_STAGE3=1` for all three new paths, or set `IUWP_X1_CARRY`,
+`IUWP_X1_ARC_LINK` and `IUWP_X1_DISPATCH` individually. They default to
+off and do not require the stage-one or stage-two group.
+
+[stage3_runs.py](stage3_runs.py) separates the individual switches from
+the final engine comparison. [stage3_report.py](stage3_report.py) checks
+both schedules and can evaluate a separate complete-block replay.
+The optional `confirm` schedule runs fresh P9-only pairs in both orders.
+Use [stage1_report.py](stage1_report.py) with `--stage3` for execution
+counts outside the timed runs. [bench-stage3.c](bench-stage3.c) measures
+single-switch loops in thread cycles.
+
 ## Earlier standalone X1 / X2 experiments
 
 在 Windows x64 仓库根目录运行。需先用项目构建脚本准备 Zig 0.14.1 和

@@ -7,7 +7,7 @@
 /* The inline code contains only relative branches and CPU field offsets.
  * Page addresses, PAC keys, process pointers and TCG link sites stay local. */
 enum { X1_CAPACITY = 512, X1_WORDS = 9 };
-enum X1Kind { X1_LOOKUP, X1_COMPARE_EXCHANGE, X1_FIELD, X1_ARC };
+enum X1Kind { X1_LOOKUP, X1_COMPARE_EXCHANGE, X1_FIELD, X1_ARC, X1_ARC_LINK };
 typedef struct {
     uint32_t words[X1_WORDS]; /* head, tail, optional dispatch */
     uint32_t profile, flags, regs, nf, zf, cf, vf, stop, budget;
@@ -22,7 +22,7 @@ enum X1Count {
 };
 
 enum X1Exit {
-    X1_NEXT, X1_HIT, X1_RETRY, X1_WRAP, X1_MISS, X1_BRANCH
+    X1_NEXT, X1_HIT, X1_RETRY, X1_WRAP, X1_MISS, X1_BRANCH, X1_RETURN_POLL
 };
 
 typedef struct {
@@ -47,6 +47,8 @@ typedef struct {
 typedef struct {
     uint64_t counts[X1_COUNT];
     struct TranslationBlock *emitting;
+    void *dispatch;
+    unsigned conditional_input;
     uint64_t site;
     X1Hot hot[X1_HOT_SLOTS];
     X1Targets targets[X1_TARGET_SETS];

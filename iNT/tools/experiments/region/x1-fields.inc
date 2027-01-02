@@ -62,6 +62,10 @@ static bool x1_field_region(DisasContext *s, unsigned cond, uint64_t taken)
 
     X1Key k = x1_key(s);
     k.kind = cas ? (uc->x1_arc ? X1_ARC : X1_COMPARE_EXCHANGE) : X1_FIELD;
+    const uint8_t *ret = cas && uc->x1_arc_link && hit >= end
+                         ? x1_next_bytes(s, hit, 1) : NULL;
+    bool joined = ret && ldl_le_p(ret) == 0xd65f03c0u;
+    if (joined) k.kind = X1_ARC_LINK;
     k.tlb = TLB_MASK_TABLE_OFS(get_mem_index(s));
     for (unsigned i = 0; i < n; ++i) {
         if (x1_visible(uc, next + i * 4)) return false;
@@ -70,7 +74,7 @@ static bool x1_field_region(DisasContext *s, unsigned cond, uint64_t taken)
     ctx->current = x1_compile(ctx, &k, NULL);
     if (!ctx->current) return false;
     ctx->counts[X1_SITES]++;
-    tb->lookup_span = end - tb->pc;
+    tb->lookup_span = (joined ? hit + 4 : end) - tb->pc;
 
     TCGLabel *outer = gen_new_label(tcg), *slow = gen_new_label(tcg);
     TCGLabel *miss = gen_new_label(tcg);
@@ -78,14 +82,28 @@ static bool x1_field_region(DisasContext *s, unsigned cond, uint64_t taken)
     TCGv_i32 result = x1_issue(tcg, ctx);
     tcg_gen_brcondi_i32(tcg, TCG_COND_EQ, result, X1_RETRY, slow);
     tcg_gen_brcondi_i32(tcg, TCG_COND_EQ, result, X1_MISS, miss);
+    TCGLabel *poll = joined ? gen_new_label(tcg) : NULL;
+    if (joined) tcg_gen_brcondi_i32(tcg, TCG_COND_EQ, result, X1_RETURN_POLL, poll);
     tcg_temp_free_i32(tcg, result);
-    if (!cas || !uc->x1_arc || !x1_arc_return(s, hit))
+    if (joined) {
+        /* Both link slots now belong to the actual return target. Keep
+         * the rare negative branch and all precise exits unchained. */
+        gen_a64_set_pc(s, cpu_reg(s, 30));
+        s->iuwp_lookup_kind = 3;
+        iuwp_indirect_site(s);
+        iuwp_gen_lookup_and_goto_ptr(tcg, X1_RETURN);
+        s->base.is_jmp = DISAS_NORETURN;
+        gen_set_label(tcg, poll);
+        x1_leave(tcg, hit);
+    } else if (!cas || !uc->x1_arc || !x1_arc_return(s, hit)) {
         gen_goto_tb(s, 0, hit);
+    }
     gen_set_label(tcg, miss);
     x1_leave(tcg, end);
     gen_set_label(tcg, slow);
     x1_leave(tcg, next);
     gen_set_label(tcg, outer);
-    gen_goto_tb(s, 1, taken);
+    if (joined) x1_leave(tcg, taken);
+    else gen_goto_tb(s, 1, taken);
     return true;
 }

@@ -145,7 +145,7 @@ static void predicted_return(bool profile) {
     OK(uc_close(uc));
 }
 
-static void message_targets(bool profile) {
+static void message_targets(bool profile, bool direct) {
     uint32_t code[24] = {0};
     dispatch_code(code, 0, 16);
     for (unsigned i = 0; i < 4; ++i) {
@@ -178,8 +178,16 @@ static void message_targets(bool profile) {
     }
     if (profile) {
         flow(uc, c);
-        REQUIRE(c[X1_M_messages] && c[X1_M_message_hit] &&
-                c[X1_M_message_hit] < c[X1_M_messages]);
+        if (direct) {
+            if (c[X1_M_dispatch_miss] >= c[X1_M_dispatch_probe])
+                fprintf(stderr, "dispatch probes=%llu misses=%llu\n",
+                        c[X1_M_dispatch_probe], c[X1_M_dispatch_miss]);
+            REQUIRE(c[X1_M_dispatch_probe] && c[X1_M_dispatch_miss] &&
+                    c[X1_M_dispatch_miss] < c[X1_M_dispatch_probe]);
+        } else {
+            REQUIRE(c[X1_M_messages] && c[X1_M_message_hit] &&
+                    c[X1_M_message_hit] < c[X1_M_messages]);
+        }
     }
     OK(uc_close(uc));
 }
@@ -261,6 +269,16 @@ static void stage2_case(unsigned kind, unsigned mode, unsigned seed, bool profil
         REQUIRE(r->error == (kind == 0 && mode == 2 ? UC_ERR_READ_UNMAPPED : UC_ERR_OK));
         snapshot(uc, *p.budget, &r->exit);
         OK(uc_mem_read(uc, DATA, results[active].words, sizeof data));
+        if (kind == 2 && profile && active && getenv("IUWP_X1_STAGE3")) {
+            uint64_t c[X1_METRICS_COUNT];
+            flow(uc, c);
+            if (!mode && !seed) REQUIRE(c[X1_M_arc_link] == 1);
+            if (!mode && seed == 0x7ff7) {
+                REQUIRE(c[X1_M_arc_link_poll] == 1 && !c[X1_M_arc_link]);
+                REQUIRE(r->polls == 1 && r->poll.pc == CODE + 36);
+            }
+            if (mode) REQUIRE(!c[X1_M_arc_link] && !c[X1_M_arc_link_poll]);
+        }
         if (profile && active && !seed) {
             uint64_t c[X1_METRICS_COUNT];
             flow(uc, c);
@@ -313,7 +331,7 @@ static void check_stage2(void) {
         hot_edge(false, profile);
         hot_edge(true, profile);
         for (unsigned kind = 0; kind < 3; ++kind) hot_split(kind, profile);
-        message_targets(profile);
+        message_targets(profile, false);
         linked_return(profile);
         predicted_return(profile);
         for (unsigned kind = 0; kind < 3; ++kind)

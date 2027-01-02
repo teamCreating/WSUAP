@@ -32,6 +32,8 @@ try {
     if ($LASTEXITCODE) { throw 'X1 memory, profiling or register checks failed.' }
     & "$out/check.exe" stage2
     if ($LASTEXITCODE) { throw 'X1 hot paths, ARC, message or metadata checks failed.' }
+    & "$out/check.exe" stage3
+    if ($LASTEXITCODE) { throw 'X1 register carry, return or dispatch checks failed.' }
 } finally {
     $env:IUWP_REGION_STATS = $oldStats
     $env:IUWP_REGION_CACHE = $oldCache

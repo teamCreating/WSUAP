@@ -47,9 +47,13 @@ def contrast(panels, control, tested, field):
 def summary(panels, cases, mode):
     contrasts = (("B3", "B4", "B5", "B6", "NL") if mode == "isolate"
                  else ("LR", "BR", "BL", "QR", "DR", "DQ"))
+    yield from summarize_contrasts(panels, cases, contrasts)
+
+
+def summarize_contrasts(panels, cases, contrasts, metrics=METRICS):
     for case in cases:
         subset = [p for p in panels if next(iter(p.values()))["case"] == case["name"]]
-        for field in METRICS:
+        for field in metrics:
             stats = {}
             for host in sorted(set(chain.from_iterable(subset))):
                 data = [float(p[host][field]) for p in subset if host in p]

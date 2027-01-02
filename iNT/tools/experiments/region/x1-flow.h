@@ -33,7 +33,8 @@ bool x1_setting(const char *, bool);
     X(promote) X(hot_compile) X(hot_taken) X(hot_fall) X(hot_constant) X(hot_elide) \
     X(hot_tail) X(tier_poll) X(arc_equal) X(arc_return) X(pic) X(pic_hit) \
     X(predicted) X(returns) X(messages) X(message_hit) X(metadata) X(metadata_retry) \
-    X(witness) X(witness_tail) X(metadata_victim)
+    X(witness) X(witness_tail) X(metadata_victim) \
+    X(carry_skip) X(arc_link) X(arc_link_poll) X(dispatch_probe) X(dispatch_miss)
 #define X1_ENUM(x) X1_M_##x,
 enum X1Metric { X1_METRICS(X1_ENUM) X1_METRICS_COUNT };
 #undef X1_ENUM

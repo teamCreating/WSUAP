@@ -77,3 +77,10 @@ void *HELPER(x1_return_target)(CPUArchState *env, uint64_t site)
 {
     return x1_probe(env, site, X1_RETURN);
 }
+
+void *x1_dispatch_miss(CPUArchState *env)
+{
+    CPUState *cpu = env_cpu(env);
+    if (cpu->uc->x1_profile) ++cpu_neg(cpu)->x1_flow[X1_M_dispatch_miss];
+    return iuwp_lookup(env, NULL);
+}

@@ -71,6 +71,9 @@ class Timing:
             raise RuntimeError("Cannot read CPU times")
         return [(x.kernel + x.user, x.kernel + x.user - x.idle) for x in buf]
 
+    def communicate(self, job, launcher, cmd, timeout):
+        return launcher.communicate(timeout=timeout)
+
     def __call__(self, cmd, *, env, capture_output, timeout):
         k = self.os
         job = k.CreateJobObjectW(None, None)
@@ -88,7 +91,7 @@ class Timing:
                         raise ct.WinError(ct.get_last_error())
                     if mask.value != 1 << self.core:
                         raise RuntimeError("Launcher did not inherit affinity")
-                    stdout, stderr = p.communicate(timeout=timeout)
+                    stdout, stderr = self.communicate(job, p, cmd, timeout)
                 except BaseException:
                     k.TerminateJobObject(wt.HANDLE(job), 1)
                     p.kill()
@@ -96,10 +99,19 @@ class Timing:
             self.elapsed = time.perf_counter_ns() - t
             end = self.ticks()
             a = Accounting()
-            if not k.QueryInformationJobObject(job, 1, ct.byref(a), ct.sizeof(a), None):
-                raise ct.WinError(ct.get_last_error())
-            if a.processes < 2 or a.active:
-                raise RuntimeError("Incomplete launcher and host job")
+            # Job exit accounting may lag the process handle becoming signaled.
+            # Keep the wait outside the measured interval and bound it.
+            deadline = time.monotonic() + 1
+            while True:
+                if not k.QueryInformationJobObject(job, 1, ct.byref(a), ct.sizeof(a), None):
+                    raise ct.WinError(ct.get_last_error())
+                if not a.active:
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"Job still has {a.active} active processes")
+                time.sleep(0.001)
+            if a.processes < 2:
+                raise RuntimeError(f"Incomplete launcher and host job ({a.processes} processes)")
             cpu = a.user + a.kernel
             dt = [e[0] - s[0] for s, e in zip(start, end)]
             busy = [e[1] - s[1] for s, e in zip(start, end)]
@@ -127,7 +139,7 @@ def run(args):
     collect(args, cases, paths, plan, settings)
 
 
-def collect(args, cases, paths, plan, settings):
+def collect(args, cases, paths, plan, settings, timer=Timing):
     """Run a predeclared sequence of small groups with unique labels in each group."""
     files = set(paths.values()) | {args.launcher, args.cases, args.wsm.with_name("iuwp_wsm.dll"),
                                    args.unicorn.parent / "Runtime" / "iUWPUIKit.dylib"}
@@ -136,13 +148,13 @@ def collect(args, cases, paths, plan, settings):
     files.update(args.inputs / c["archive"] for c in cases)
     hashes = {p: digest(p) for p in files}
     args.output.mkdir(parents=True, exist_ok=False)
-    observer = Timing(args.core)
+    observer = timer(args.core)
     args.markers_only = True
     if args.replay and not 1 <= args.replay[0] <= args.replay[1] <= len(plan):
         raise ValueError("Replay requires whole pairs within the original schedule")
     meta = dict(blocks=args.blocks, controls=args.controls, seed=args.seed, core=args.core,
                 replay=args.replay, hashes={str(k): v for k, v in hashes.items()},
-                settings=settings, hosts={k: str(p) for k, p in paths.items()},
+                settings=settings, hosts={k: str(p) for k, p in paths.items()}, timer=timer.__name__,
                 groups=[(b, c["name"], order) for b, c, order in plan])
     (args.output / "plan.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with (args.output / "samples.csv").open("x", encoding="utf-8", newline="") as stream:

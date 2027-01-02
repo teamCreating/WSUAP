@@ -196,6 +196,7 @@ static TCGv_i32 x1_issue(TCGContext *tcg, X1Context *ctx)
 }
 
 #include "x1-tier.inc"
+static void iuwp_indirect_site(DisasContext *);
 #include "x1-fields.inc"
 #include "x1-metadata.inc"
 #include "x1-registers.inc"
