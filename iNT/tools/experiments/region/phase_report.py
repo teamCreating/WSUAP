@@ -151,8 +151,8 @@ def intervals(case, markers, markers_only=False, guest_detail=False):
     yield "repeat", metrics(*repeat)
 
 
-def summarize(root, cases, markers_only=False, baseline=False, memory_pair=False):
-    schedule = orders(markers_only, baseline, memory_pair)
+def summarize(root, cases, markers_only=False, baseline=False, memory_pair=False, matrix=False):
+    schedule = orders(markers_only, baseline, memory_pair, matrix)
     expected = {(c["name"], group, pos, key): (i, c) for group, order in enumerate(schedule, 1)
                 for i, c in enumerate(cases) for pos, key in enumerate(order, 1)}
     with (root / "runs.csv").open(encoding="utf-8") as stream:
@@ -170,7 +170,7 @@ def summarize(root, cases, markers_only=False, baseline=False, memory_pair=False
             if int(run["submits"]) != sum(m.phase == "submit" for m in marks):
                 raise ValueError("Inconsistent frame count")
             if markers_only:
-                detail = baseline or memory_pair
+                detail = baseline or memory_pair or matrix
                 timing = dict(run, state_warnings=state, font_warnings=font)
                 if detail:
                     submissions = [m for m in marks if m.phase == "submit"]
@@ -198,11 +198,13 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--with-baseline", action="store_true", help="validate the four-host schedule")
     parser.add_argument("--memory-pair", action="store_true", help="validate the two-host memory control")
+    parser.add_argument("--x1-matrix", action="store_true", help="validate the X1 feature matrix")
     parser.add_argument("--markers-only", action="store_true",
                         help="extract first and repeat timings from the guest clock control")
     args = parser.parse_args()
     cases = json.loads(args.cases.read_text(encoding="utf-8"))
-    rows = list(summarize(args.directory, cases, args.markers_only, args.with_baseline, args.memory_pair))
+    rows = list(summarize(args.directory, cases, args.markers_only, args.with_baseline,
+                          args.memory_pair, args.x1_matrix))
     with args.output.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator="\n")
         writer.writeheader()

@@ -16,7 +16,7 @@ static bool x1_field_region(DisasContext *s, unsigned cond, uint64_t taken)
         !tcg->iuwp_entry_poll || !uc->iuwp_identity_ram || !iuwp_pair_q(s) ||
         TARGET_PAGE_BITS != 14 || end < next || ((tb->pc ^ (end - 1)) & TARGET_PAGE_MASK) ||
         s->base.singlestep_enabled || s->ss_active || s->btype || s->sctlr_b ||
-        tcg->native_in || tcg->native_out || uc->iuwp_dispatch_stats ||
+        tcg->native_in || tcg->native_out || (uc->iuwp_dispatch_stats && !uc->x1_profile) ||
         (tb->cflags & (CF_NOCACHE | CF_LAST_IO | CF_USE_ICOUNT | CF_PARALLEL | CF_COUNT_MASK)) ||
         HOOK_EXISTS(uc, UC_HOOK_EDGE_GENERATED) || HOOK_EXISTS(uc, UC_HOOK_CODE) ||
         HOOK_EXISTS(uc, UC_HOOK_BLOCK) || HOOK_EXISTS(uc, UC_HOOK_TCG_OPCODE) ||

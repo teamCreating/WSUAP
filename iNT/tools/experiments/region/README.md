@@ -46,6 +46,35 @@ for the four-host comparison. Use `--memory-only` and `--memory-pair`
 respectively for the separate two-host control. With `--markers-only`
 both comparisons also report guest input and composition intervals.
 
+## Stage one on x64
+
+The [stage-one study](../../../../docs/ios-x1-stage1.md) covers dynamic
+accounting, a guarded RAM window and allocation across a pair of guest
+blocks. The standard Unicorn host is unchanged. Both experiments are
+**off by default** in X1. Use process-local settings for experiments.
+
+| Setting | Effect in the X1 host |
+| --- | --- |
+| `IUWP_X1_FASTMEM=1` | Reserve a 128 GiB address range and try validated RAM on a TLB miss. |
+| `IUWP_X1_WINDOW_FIRST=1` | With Fastmem, probe the window before the TLB for diagnostic comparisons. |
+| `IUWP_X1_REGISTERS=1` | Enable the [two-block allocator](x1-registers.inc). |
+| `IUWP_X1_PROFILE=1` | Instrument execution. Use `IUWP_PROFILE_PHASES=1` and the guest's `IUWP_FRAME_TIMING=1` to receive marker snapshots. |
+
+[profile_runs.py](profile_runs.py) clears inherited X1 settings. Add
+`--markers-only --x1-matrix` for the four combinations in a single
+binary. For a multi-engine run add `--stage1` to enable both paths on R.
+Pass that same executable as `--baseline-region` to measure its defaults on B.
+The matching [phase reporter](phase_report.py) uses `--markers-only`
+with `--x1-matrix` or `--with-baseline` respectively.
+
+[stage1_report.py](stage1_report.py) collects separate counter and PC
+sample runs with both experiments enabled and verifies the same IPA cases.
+It uses [the installed cache](swift_samples.py) to group Swift runtime
+samples. Keep the raw logs and cache local. Only use the guest-marker
+series for latency comparisons. [bench-stage1.c](bench-stage1.c)
+isolates the two mechanisms using short loops. Its results do not
+predict application speed.
+
 ## Earlier standalone X1 / X2 experiments
 
 在 Windows x64 仓库根目录运行。需先用项目构建脚本准备 Zig 0.14.1 和

@@ -1,0 +1,383 @@
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -12,6 +12,7 @@
+ #include "qemu/xxhash.h"
+ #include "unicorn/unicorn.h"
+ #include "list.h"
++#include "x1-flow.h"
+
+ // The max recursive nested uc_emu_start levels
+ #define UC_MAX_NESTED_LEVEL (64)
+@@ -364,6 +365,8 @@
+     void *iuwp_poll_data;
+     struct list hooks_to_del;
+     int hooks_count[UC_HOOK_MAX];
++    X1Window x1_window;
++    bool x1_profile, x1_trace, x1_window_first;
+     bool iuwp_budget;
+     bool iuwp_local_stop;
+     const void *iuwp_stable_tlb;
+--- a/qemu/include/exec/cpu-defs.h
++++ b/qemu/include/exec/cpu-defs.h
+@@ -231,7 +231,9 @@
+  * This structure must be placed in ArchCPU immediately
+  * before CPUArchState, as a field named "neg".
+  */
++#include "x1-flow.h"
+ typedef struct CPUNegativeOffsetState {
++    uint64_t x1_flow[X1_METRICS_COUNT];
+     CPUTLB tlb;
+     IcountDecr icount_decr;
+     uint32_t iuwp_budget;
+--- a/qemu/softmmu/memory.c
++++ b/qemu/softmmu/memory.c
+@@ -46,6 +46,12 @@
+ void iuwp_enable_identity_ram(struct uc_struct *uc)
+ {
+     uc->iuwp_identity_ram = true;
++    uc->x1_profile = x1_setting("IUWP_X1_PROFILE", false);
++    uc->x1_window_first = x1_setting("IUWP_X1_WINDOW_FIRST", false);
++    uc->x1_trace = x1_setting("IUWP_X1_REGISTERS", false);
++    if (uc->iuwp_local_stop && TARGET_PAGE_BITS == X1_PAGE_SHIFT &&
++        uc->iuwp_cache_end > uc->iuwp_cache_base && !uc->snapshot_level &&
++        x1_setting("IUWP_X1_FASTMEM", false)) x1_window_open(&uc->x1_window);
+ }
+
+ /* Called only on the initialized, paused iOS virtual-TLB engine. A split
+@@ -84,7 +90,17 @@
+ {
+     MemoryRegion *ram = g_new(MemoryRegion, 1);
+
+-    memory_region_init_ram(uc, ram, size, perms);
++    void *backing = NULL;
++    if (uc->x1_window.base && perms == (UC_PROT_READ | UC_PROT_WRITE) &&
++        (begin >= uc->iuwp_cache_end || (begin < uc->iuwp_cache_base &&
++         size <= uc->iuwp_cache_base - begin)) && !uc->snapshot_level)
++        backing = x1_back(&uc->x1_window, begin, size);
++    if (backing) {
++        memory_region_init_ram_ptr(uc, ram, size, backing);
++        ram->perms = perms;
++    } else {
++        memory_region_init_ram(uc, ram, size, perms);
++    }
+     if (ram->addr == -1 || !ram->ram_block) {
+         // out of memory
+         g_free(ram);
+--- a/uc.c
++++ b/uc.c
+@@ -570,6 +570,7 @@
+
+     g_tree_destroy(uc->ctl_exits);
+
++    x1_window_close(&uc->x1_window);
+     // finally, free uc itself.
+     memset(uc, 0, sizeof(*uc));
+     free(uc);
+@@ -1621,11 +1622,12 @@
+     begin = mr->addr;
+     end = mr->end;
+
+-    // unmap this region first, then do split it later
+-    if (uc_mem_unmap(uc, mr->addr, (uint64_t)int128_get64(mr->size)) !=
+-        UC_ERR_OK) {
+-        goto error;
+-    }
++    /* The nested unmap is bookkeeping. split_region still owns both
++     * surviving sides of a preallocated RAMBlock via backup. */
++    ++uc->x1_window.splitting;
++    uc_err split_result = uc_mem_unmap(uc, begin, end - begin);
++    --uc->x1_window.splitting;
++    if (split_result != UC_ERR_OK) goto error;
+
+     /* overlapping cases
+      *               |------mr------|
+@@ -1724,6 +1726,7 @@
+
+     UC_INIT(uc);
+
++    x1_forget(&uc->x1_window, address, size);
+     // snapshot and protection can't be mixed
+     if (uc->snapshot_level > 0) {
+         restore_jit_state(uc);
+@@ -1878,6 +1881,7 @@
+         return res;
+     }
+
++    x1_forget(&uc->x1_window, address, size);
+     // Now we know entire region is mapped, so do the unmap
+     // We may need to split regions if this area spans adjacent regions
+     addr = address;
+@@ -1903,6 +1907,7 @@
+         if (mr != NULL) {
+             uc->memory_unmap(uc, mr);
+         }
++        x1_release(&uc->x1_window, addr, len);
+         count += len;
+         addr += len;
+     }
+@@ -2999,6 +3004,8 @@
+     if (uc->snapshot_level == INT32_MAX) {
+         return UC_ERR_RESOURCE;
+     }
++    x1_clear(&uc->x1_window);
++    uc->x1_window.disabled = true;
+     uc->snapshot_level++;
+     return UC_ERR_OK;
+ }
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -323,6 +323,7 @@
+ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
+ {
+     CPUArchState *env = cpu->env_ptr;
++    x1_clear(&cpu->uc->x1_window);
+     uint16_t asked = data.host_int;
+     uint16_t all_dirty, work, to_clean;
+     int64_t now = get_clock_realtime();
+@@ -508,6 +509,7 @@
+     env->xregs[d.dst] += bytes;
+     env->xregs[d.count] -= bytes;
+     cpu_neg(cpu)->iuwp_budget = budget + n * (0x10000u + d.insns);
++    if (uc->x1_profile) cpu_neg(cpu)->x1_flow[X1_M_loop_insns] += n * d.insns;
+     uc->tcg_ctx->ram_loop_steps += n;
+ }
+
+@@ -567,6 +569,7 @@
+ void iuwp_rearm_write(struct uc_struct *uc, uint64_t start, uint64_t size)
+ {
+     CPUArchState *env = uc->cpu->env_ptr;
++    x1_forget(&uc->x1_window, start, size);
+     target_ulong mask = TARGET_PAGE_MASK & UINT64_C(0x00ffffffffffffff);
+     for (uint16_t modes = env_tlb(env)->c.dirty; modes; modes &= modes - 1) {
+         int idx = ctz32(modes);
+@@ -590,6 +593,7 @@
+ static void tlb_flush_page_locked(CPUArchState *env, int midx,
+                                   target_ulong page)
+ {
++    x1_forget(&env->uc->x1_window, page & UINT64_C(0x00ffffffffffffff), 1);
+     target_ulong lp_addr = env_tlb(env)->d[midx].large_page_addr;
+     target_ulong lp_mask = env_tlb(env)->d[midx].large_page_mask;
+
+@@ -1427,6 +1431,10 @@
+         (mr->perms & (UC_PROT_WRITE | UC_PROT_EXEC)) == UC_PROT_WRITE &&
+         !tcg_uc_has_hookmem(uc->tcg_ctx) && !HOOK_EXISTS(uc, UC_HOOK_MEM_FETCH)) {
+         tlb_set_dirty1_locked(tlbe, page);
++        if (uc->x1_window.base && tlbe->addr_read == page &&
++            tlbe->addend == (uintptr_t)uc->x1_window.base &&
++            mr->perms == (UC_PROT_READ | UC_PROT_WRITE))
++            x1_publish(&uc->x1_window, page);
+         ++uc->tcg_ctx->lookup.counts[X1_WRITABLE];
+         return;
+     }
+--- a/qemu/target/arm/translate-a64.c
++++ b/qemu/target/arm/translate-a64.c
+@@ -14824,6 +14824,7 @@
+
+     s->pc_curr = s->base.pc_next;
+     insn = arm_ldl_code(env, s->base.pc_next, s->sctlr_b);
++    if (x1_register_region(s, insn)) return;
+     TCGContext *record = s->uc->tcg_ctx;
+     /* Reuse the native recorder only for plausible loop heads. Never
+      * probe code ahead of the normal decoder or across a TB boundary. */
+@@ -15105,7 +15106,7 @@
+     if (!dc->iuwp_lookup_kind || !s->iuwp_entry_poll || uc->no_exit_request ||
+         !TCG_TARGET_HAS_direct_jump || !uc->iuwp_identity_ram || !uc->iuwp_local_stop ||
+         uc->iuwp_cache_end <= uc->iuwp_cache_base || TARGET_PAGE_BITS != 14 ||
+-        uc->iuwp_dispatch_stats || s->native_in || s->native_out ||
++        (uc->iuwp_dispatch_stats && !uc->x1_profile) || s->native_in || s->native_out ||
+         (tb->cflags & (CF_NOCACHE | CF_LAST_IO | CF_USE_ICOUNT | CF_PARALLEL)) ||
+         HOOK_EXISTS(uc, UC_HOOK_CODE) || HOOK_EXISTS(uc, UC_HOOK_BLOCK) ||
+         HOOK_EXISTS(uc, UC_HOOK_EDGE_GENERATED) || HOOK_EXISTS(uc, UC_HOOK_TCG_OPCODE)) {
+--- a/qemu/tcg/tcg.c
++++ b/qemu/tcg/tcg.c
+@@ -3904,7 +3904,7 @@
+     unsigned n = tb->icount;
+     const uint32_t *w = s->native_words;
+     if ((n != 3 && n != 5 && n != 6) || n != s->native_count ||
+-        tb->size != 4 * n || !s->uc->iuwp_budget || s->uc->iuwp_dispatch_stats ||
++        tb->size != 4 * n || !s->uc->iuwp_budget || (s->uc->iuwp_dispatch_stats && !s->uc->x1_profile) ||
+         (tb->cflags & (CF_NOCACHE | CF_LAST_IO | CF_USE_ICOUNT | CF_PARALLEL)) ||
+         HOOK_EXISTS(s->uc, UC_HOOK_CODE) || HOOK_EXISTS(s->uc, UC_HOOK_BLOCK) ||
+         HOOK_EXISTS(s->uc, UC_HOOK_TCG_OPCODE) || HOOK_EXISTS(s->uc, UC_HOOK_MEM_FETCH)) {
+@@ -4065,6 +4065,8 @@
+             }
+             tb->iuwp_resume = tcg_current_code_size(s);
+         }
++        x1_metric(s, X1_M_blocks, 1);
++        x1_metric(s, X1_M_insns, tb->size / 4);
+         uint64_t loop = s->ram_loop_mmu && !tb->iuwp_input ? iuwp_decode_ram_loop(s, tb) : 0;
+         if (loop) {
+             /* No live temporaries or forwarded input at this point. */
+--- a/qemu/tcg/i386/tcg-target.inc.c
++++ b/qemu/tcg/i386/tcg-target.inc.c
+@@ -1074,9 +1074,12 @@
+     tcg_out_opc(s, OPC_POP_r32 + LOWREGMASK(reg), 0, reg, 0);
+ }
+
++#include "x1-flow.inc"
++
+ static void tcg_out_ld(TCGContext *s, TCGType type, TCGReg ret,
+                        TCGReg arg1, intptr_t arg2)
+ {
++    x1_gpr_access(s, arg1, arg2, X1_M_gpr_load);
+     switch (type) {
+     case TCG_TYPE_I32:
+         if (ret < 16) {
+@@ -1122,6 +1125,7 @@
+ static void tcg_out_st(TCGContext *s, TCGType type, TCGReg arg,
+                        TCGReg arg1, intptr_t arg2)
+ {
++    x1_gpr_access(s, arg1, arg2, X1_M_gpr_store);
+     switch (type) {
+     case TCG_TYPE_I32:
+         if (arg < 16) {
+@@ -1410,10 +1414,14 @@
+                              TCGArg arg1, TCGArg arg2, int const_arg2,
+                              TCGLabel *label, int _small)
+ {
++    /* Count a folded taken Jcc even though it jumps over goto_tb. */
++    bool folded = label == s->iuwp_cond_label && !_small && !label->has_value;
++    if (folded) x1_metric(s, X1_M_direct, 1);
+     tcg_insn_unit *start = s->code_ptr;
+     tcg_out_cmp(s, arg1, arg2, const_arg2, 0);
+     iuwp_align_jcc(s, start, label, _small);
+     tcg_out_jxx(s, tcg_cond_to_jcc[cond], label, _small);
++    if (folded) x1_metric(s, X1_M_direct, -1);
+ }
+
+ #if TCG_TARGET_REG_BITS == 64
+@@ -1421,10 +1429,14 @@
+                              TCGArg arg1, TCGArg arg2, int const_arg2,
+                              TCGLabel *label, int _small)
+ {
++    /* Count a folded taken Jcc even though it jumps over goto_tb. */
++    bool folded = label == s->iuwp_cond_label && !_small && !label->has_value;
++    if (folded) x1_metric(s, X1_M_direct, 1);
+     tcg_insn_unit *start = s->code_ptr;
+     tcg_out_cmp(s, arg1, arg2, const_arg2, P_REXW);
+     iuwp_align_jcc(s, start, label, _small);
+     tcg_out_jxx(s, tcg_cond_to_jcc[cond], label, _small);
++    if (folded) x1_metric(s, X1_M_direct, -1);
+ }
+ #else
+ /* XXX: we implement it at the target level to avoid having to
+@@ -1752,6 +1764,8 @@
+
+ bool iuwp_stable_tlb(struct uc_struct *, CPUTLBDescFast *);
+
++#include "x1-fastmem.inc"
++
+ static inline void tcg_out_tlb_load(TCGContext *s, TCGReg addrlo, TCGReg addrhi,
+                                     int mem_index, MemOp opc,
+                                     unsigned span, tcg_insn_unit **label_ptr, int which)
+@@ -1784,6 +1798,11 @@
+         }
+     }
+
++    unsigned kind = which == -1 ? 2 : which == offsetof(CPUTLBEntry, addr_write);
++    x1_metric(s, X1_M_loads + kind, 1);
++    s->x1_span_mask = a_mask | s_mask;
++    tcg_insn_unit *direct = uc->x1_window_first ?
++        x1_fast_address(s, addrlo, s->x1_span_mask, kind) : NULL;
+     tcg_out_mov(s, tlbtype, r0, addrlo);
+     tcg_out_shifti(s, SHIFT_SHR + tlbrexw, r0,
+                    TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
+@@ -1867,6 +1886,9 @@
+     QEMU_BUILD_BUG_ON(TCG_TARGET_REG_BITS != 64 || TARGET_LONG_BITS != 64);
+     tcg_out_modrm_sib_offset(s, OPC_MOVL_GvEv + hrexw, r1, base, index, 0,
+                              disp + (int)offsetof(CPUTLBEntry, addend));
++    x1_metric(s, X1_M_load_tlb + kind, 1);
++    if (direct) tcg_patch32(direct, s->code_ptr - direct - 4);
++    s->x1_resume = s->code_ptr;
+ }
+
+ /*
+@@ -1882,6 +1904,8 @@
+ {
+     TCGLabelQemuLdst *label = new_ldst_label(s);
+
++    label->x1_resume = s->x1_resume;
++    label->x1_span_mask = s->x1_span_mask;
+     label->is_ld = is_ld;
+     label->iuwp_check_store_exit = check_store_exit;
+     label->iuwp_check_load_exit = false;
+@@ -1916,6 +1940,7 @@
+     if (l->iuwp_lse) {
+         tcg_patch32(label_ptr[1], s->code_ptr - label_ptr[1] - 4);
+         tcg_patch32(label_ptr[0], s->code_ptr - label_ptr[0] - 4);
++        x1_cold_address(s, l, 2);
+         /* Save both operands before Win64 argument setup can overwrite
+          * an input register. The helper returns the prior value in RAX. */
+         QEMU_BUILD_BUG_ON(TCG_TARGET_CALL_STACK_OFFSET != 32);
+@@ -1940,6 +1965,7 @@
+         tcg_patch32(label_ptr[1], s->code_ptr - label_ptr[1] - 4);
+     }
+
++    x1_cold_address(s, l, !l->is_ld);
+     if (TCG_TARGET_REG_BITS == 32) {
+         int ofs = 0;
+
+@@ -2067,6 +2093,7 @@
+         tcg_patch32(label_ptr[1], s->code_ptr - label_ptr[1] - 4);
+     }
+
++    x1_cold_address(s, l, !l->is_ld);
+     if (TCG_TARGET_REG_BITS == 32) {
+         int ofs = 0;
+
+@@ -2496,14 +2523,17 @@
+  * can reach the ordinary aligned, resettable jump. */
+ static void iuwp_emit_indirect(TCGContext *s, TCGReg pc, TranslationBlock *tb)
+ {
++    x1_metric(s, X1_M_indirect, 1);
+     for (unsigned way = 0; way < 2; ++way) {
+         intptr_t key = (intptr_t)&tb->iuwp_target[way];
+         tcg_out_modrm_offset(s, OPC_CMP_GvEv | P_REXW, pc, -1, key);
+         tcg_out8(s, OPC_JCC_short + JCC_JNE);
+         tcg_insn_unit *miss = s->code_ptr;
+         tcg_out8(s, 0);
++        x1_metric(s, X1_M_way0 + way, 1);
+         iuwp_emit_jump_slot(s, way);
+         set_jmp_reset_offset(s, way);
++        x1_metric(s, X1_M_unlinked, 1);
+
+         /* A reset or an empty slot returns its own index to tb_find.
+          * Once both keys are occupied, other targets use the full lookup. */
+@@ -2566,6 +2596,7 @@
+                 s->tb_jmp_insn_offset[a0] = s->iuwp_cond_offset;
+                 ++iuwp_cond_sites;
+             } else {
++                x1_metric(s, X1_M_direct, 1);
+                 iuwp_emit_jump_slot(s, a0);
+             }
+         } else {
+@@ -2574,6 +2605,7 @@
+                                  (intptr_t)(s->tb_jmp_target_addr + a0));
+         }
+         set_jmp_reset_offset(s, a0);
++        x1_metric(s, X1_M_direct_reset, 1);
+         break;
+     case INDEX_op_goto_ptr:
+         /* jmp to the given host address (could be epilogue) */
+--- a/qemu/include/tcg/tcg.h
++++ b/qemu/include/tcg/tcg.h
+@@ -650,6 +650,8 @@
+     int nb_ops;
+     bool iuwp_entry_poll;
+ #define IUWP_FORWARD_REGISTERS 1
++    tcg_insn_unit *x1_resume;
++    unsigned x1_span_mask;
+     tcg_insn_unit *iuwp_store_end;
+     uint8_t iuwp_stored;
+     TCGLabel *iuwp_cond_label;
+--- a/qemu/tcg/tcg-ldst.inc.c
++++ b/qemu/tcg/tcg-ldst.inc.c
+@@ -23,6 +23,8 @@
+ typedef struct TCGLabelQemuLdst {
+     bool is_ld;             /* qemu_ld: true, qemu_st: false */
+ #ifdef HOST_I386
++    tcg_insn_unit *x1_resume;
++    unsigned x1_span_mask;
+     bool iuwp_check_store_exit;
+     bool iuwp_check_load_exit;
+     bool iuwp_pair;

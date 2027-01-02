@@ -103,8 +103,10 @@ if ($Architecture -eq 'x64') {
         $lookup = "$directory/lookup.patch"
         $links = "$directory/links.patch"
         $writable = "$directory/writable.patch"
-        $lookupFiles = 'lookup.inc','x1-x64.inc','x1-fields.inc','x1.h','x1-cache.c' | ForEach-Object { Join-Path $directory $_ }
-        $key += " lookup $((Get-FileHash -LiteralPath (@($lookup, $links, $writable) + $lookupFiles)).Hash -join ' ')"
+        $stageOne = "$directory/stage1.patch"
+        $lookupFiles = 'lookup.inc','x1-x64.inc','x1-fields.inc','x1.h','x1-cache.c',
+            'x1-flow.h','x1-window.c','x1-flow.inc','x1-fastmem.inc','x1-registers.inc' | ForEach-Object { Join-Path $directory $_ }
+        $key += " lookup $((Get-FileHash -LiteralPath (@($lookup, $links, $writable, $stageOne) + $lookupFiles)).Hash -join ' ')"
     }
     $key += " $((Get-FileHash -LiteralPath $regions).Hash)"
     $nativeBodies = "$PSScriptRoot/unicorn/native-bodies.patch"
@@ -320,6 +322,9 @@ try {
             (Get-Content -LiteralPath $writable -Raw).Replace("`r`n", "`n") |
                 git -C $repo apply --cached --whitespace=error -
             if ($LASTEXITCODE) { throw 'Cannot specialize X1 writable identity pages' }
+            (Get-Content -LiteralPath $stageOne -Raw).Replace("`r`n", "`n") |
+                git -C $repo apply --cached --whitespace=error -
+            if ($LASTEXITCODE) { throw 'Cannot apply X1 execution and memory changes' }
             Copy-Item -LiteralPath $lookupFiles -Destination $stage
             $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($key))
             '#define X1_VERSION "' + [Convert]::ToHexString($digest) + '"' |
@@ -379,7 +384,7 @@ $config
     $units = $arch + @(Get-UnicornSources 'set(UNICORN_SRCS') + @(Get-UnicornSources 'set(UNICORN_COMMON_SRCS')
     # MinGW uses pthreads for QemuThread and VirtualAlloc for memory.
     $units += 'qemu/util/oslib-win32.c', 'qemu/util/qemu-thread-posix.c'
-    if ($LookupRegion) { $units += 'x1-cache.c' }
+    if ($LookupRegion) { $units += 'x1-cache.c', 'x1-window.c' }
     $flags = @('cc', '-target', $target, '-fno-strict-aliasing', '-fwrapv', '-w', '-DNDEBUG', '-DWIN32_LEAN_AND_MEAN',
                '-DUNICORN_HAS_ARM64', "-I$stage", "-I$stage/glib_compat", "-I$stage/qemu",
                "-I$stage/qemu/include", "-I$stage/include", "-I$stage/qemu/tcg", "-I$stage/qemu/tcg/$backend")

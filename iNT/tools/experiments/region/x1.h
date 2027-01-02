@@ -33,6 +33,7 @@ typedef struct {
 
 typedef struct {
     uint64_t counts[X1_COUNT];
+    X1Block registers; /* Scratch body, consumed before the next TB. */
     X1Block entries[16];
     const X1Block *current;
     unsigned next;

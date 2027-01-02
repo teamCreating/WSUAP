@@ -13,8 +13,9 @@ import tempfile
 
 def probe(exe, directory, shape="dispatch", profile=False, samples=None):
     env = os.environ.copy()
-    env.pop("IUWP_REGION_STATS", None)
-    env.pop("IUWP_REGION_CACHE", None)
+    for key in ("IUWP_REGION_STATS", "IUWP_REGION_CACHE", "IUWP_X1_PROFILE",
+                "IUWP_X1_FASTMEM", "IUWP_X1_WINDOW_FIRST", "IUWP_X1_REGISTERS"):
+        env.pop(key, None)
     if directory is not None:
         env["IUWP_REGION_CACHE"] = str(directory)
     if profile:

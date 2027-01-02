@@ -25,8 +25,8 @@ static void x1_u32(X1Emitter *b, uint32_t value)
     for (int i = 0; i < 4; ++i) x1_byte(b, value >> (i * 8));
 }
 
-#define X1_OP(...) do { const uint8_t op[] = {__VA_ARGS__}; \
-    for (unsigned i = 0; i < sizeof(op); ++i) x1_byte(b, op[i]); } while (0)
+#define X1_OP(...) do { const uint8_t encoded[] = {__VA_ARGS__}; \
+    for (unsigned byte = 0; byte < sizeof(encoded); ++byte) x1_byte(b, encoded[byte]); } while (0)
 
 static void x1_jump(X1Emitter *b, unsigned cond, enum X1Label target)
 {
@@ -62,10 +62,24 @@ static void x1_exit_id(X1Emitter *b, enum X1Exit id)
  * R11 is live only during flag publication. No spills across inner edges. */
 enum X1Physical { X1_LEFT = 8, X1_RIGHT = 9, X1_TMP = 10 };
 
-static void x1_gpr(X1Emitter *b, uint8_t opcode, enum X1Physical host, unsigned guest)
+static void x1_trace_metric(X1Emitter *b, unsigned slot, unsigned n)
+{
+    if (!b->profile || !n) return;
+    X1_OP(0x48, 0x83, 0x81);
+    x1_u32(b, offsetof(ArchCPU, neg.x1_flow) - offsetof(ArchCPU, env) + 8 * slot);
+    x1_byte(b, n);
+}
+
+static void x1_gpr_raw(X1Emitter *b, uint8_t opcode, enum X1Physical host, unsigned guest)
 {
     X1_OP(0x4c, opcode, 0x81 | ((host - 8) << 3));
     x1_u32(b, offsetof(CPUARMState, xregs) + guest * 8);
+}
+
+static void x1_gpr(X1Emitter *b, uint8_t opcode, enum X1Physical host, unsigned guest)
+{
+    x1_trace_metric(b, opcode == 0x89 ? X1_M_leaf_store : X1_M_leaf_load, 1);
+    x1_gpr_raw(b, opcode, host, guest);
 }
 
 static void x1_charge(X1Emitter *b, const X1Key *k, unsigned blocks,
@@ -87,6 +101,7 @@ static unsigned x1_generate(uint8_t *out, const X1Key *k, const LookupRegion *r)
 {
     X1Emitter code = { .bytes = out, .profile = k->profile };
     X1Emitter *b = &code;
+    x1_trace_metric(b, X1_M_lookup, 1);
     x1_gpr(b, 0x8b, X1_LEFT, r->key);
     x1_gpr(b, 0x8b, X1_RIGHT, r->selector);
     X1_OP(0x4d, 0x39, 0xc8);                         /* cmp r8,r9 */
@@ -225,9 +240,11 @@ static unsigned x1_generate_field(uint8_t *out, const X1Key *k)
     x1_jump(b, 0, L_DONE);
     b->label[L_MEMORY] = b->size;
     x1_count(b, X1_MEMORY_EXIT);
+    if (b->profile) x1_jump(b, 0, L_HIT_STOP);
     b->label[L_SLOW] = b->size;
+    x1_trace_metric(b, X1_M_field_poll, 1);
+    b->label[L_HIT_STOP] = b->size;
     x1_exit_id(b, X1_RETRY);
     b->label[L_DONE] = b->size;
     return x1_finish(b);
 }
-#undef X1_OP

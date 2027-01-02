@@ -31,7 +31,7 @@ static bool lookup_region_decode(DisasContext *s, uint64_t tail, LookupRegion *r
         ((tb->pc ^ (tail + 11)) & TARGET_PAGE_MASK) ||
         !tcg->iuwp_entry_poll || !s->uc->iuwp_identity_ram || !iuwp_pair_q(s) ||
         s->base.singlestep_enabled || s->ss_active || s->btype || s->sctlr_b ||
-        tcg->native_in || tcg->native_out || s->uc->iuwp_dispatch_stats ||
+        tcg->native_in || tcg->native_out || (uc->iuwp_dispatch_stats && !uc->x1_profile) ||
         (tb->cflags & (CF_NOCACHE | CF_LAST_IO | CF_USE_ICOUNT | CF_PARALLEL)) ||
         HOOK_EXISTS(s->uc, UC_HOOK_CODE) || HOOK_EXISTS(s->uc, UC_HOOK_BLOCK) ||
         HOOK_EXISTS(s->uc, UC_HOOK_TCG_OPCODE) || HOOK_EXISTS(s->uc, UC_HOOK_MEM_FETCH))
@@ -171,7 +171,7 @@ static X1Key x1_key(DisasContext *s)
     if (!ctx->configured) {
         ctx->configured = true;
         const char *stats = getenv("IUWP_REGION_STATS");
-        ctx->profile = stats && !strcmp(stats, "1");
+        ctx->profile = s->uc->x1_profile || (stats && !strcmp(stats, "1"));
     }
     k.profile = ctx->profile;
     return k;
@@ -196,6 +196,7 @@ static TCGv_i32 x1_issue(TCGContext *tcg, X1Context *ctx)
 }
 
 #include "x1-fields.inc"
+#include "x1-registers.inc"
 
 static bool lookup_region_emit(DisasContext *s, uint64_t tail)
 {
@@ -252,9 +253,36 @@ void iuwp_x1_counters(uc_engine *uc, uint64_t *counts)
     memcpy(counts, uc->tcg_ctx->lookup.counts, X1_COUNT * sizeof(*counts));
 }
 
+void iuwp_x1_flow(uc_engine *uc, uint64_t *out)
+{
+    CPUARMState *env = uc->cpu->env_ptr;
+    memcpy(out, cpu_neg(env_cpu(env))->x1_flow, X1_METRICS_COUNT * sizeof(*out));
+}
+
+/* Keep phase snapshots cumulative. The marker itself is emitted by the
+ * same bridge as the guest clock, independently of the host counters. */
+void iuwp_x1_marker(uc_engine *uc)
+{
+    if (!uc->x1_profile) return;
+    uint64_t f[X1_METRICS_COUNT];
+    iuwp_x1_flow(uc, f);
+    const uint64_t *c = uc->tcg_ctx->lookup.counts;
+    uint64_t extra = 3 * (c[X1_FUSED] + c[X1_DISPATCH] - c[X1_REFUND]) +
+                     c[X1_EMPTY] + 4 * c[X1_CAS] + 2 * c[X1_FIELD_READ];
+    fprintf(stderr, "iNTX1");
+#define X1_PRINT(name) fprintf(stderr, " " #name "=%" PRIu64, f[X1_M_##name]);
+    X1_METRICS(X1_PRINT)
+#undef X1_PRINT
+    fprintf(stderr, " extra=%" PRIu64 " cas=%" PRIu64 " field=%" PRIu64
+            " collision=%" PRIu64 " memory_exit=%" PRIu64 " lookup_slow=%" PRIu64
+            " auth_exit=%" PRIu64 " promoted=%" PRIu64 "\n", extra, c[X1_CAS],
+            c[X1_FIELD_READ], c[X1_COLLISION], c[X1_MEMORY_EXIT], c[X1_SLOW],
+            c[X1_REFUND], c[X1_WRITABLE]);
+}
+
 void iuwp_region_report(uc_engine *uc)
 {
-    if (!uc->tcg_ctx || !uc->tcg_ctx->lookup.profile) return;
+    if (!uc->tcg_ctx || !uc->tcg_ctx->lookup.profile || uc->x1_profile) return;
     uint64_t *c = uc->tcg_ctx->lookup.counts;
     fprintf(stderr, "iNTField cas=%" PRIu64 " changed=%" PRIu64 " read=%" PRIu64
             " memory_exit=%" PRIu64 " second_link=%" PRIu64 " writable=%" PRIu64 "\n",

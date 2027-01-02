@@ -6,7 +6,9 @@ import tempfile
 import unittest
 
 from phase_report import Marker, intervals, parse, summarize
-from profile_runs import orders
+from profile_runs import orders, switches
+from stage1_report import FIELDS, flow_rows, snapshots
+from swift_samples import RuntimeIndex, category, sample_rows
 
 
 def trace():
@@ -91,23 +93,77 @@ class PhaseReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 orders(markers, baseline, memory_pair=True)
 
+    def test_matrix(self):
+        rows = orders(True, matrix=True)
+        for position in zip(*rows):
+            self.assertCountEqual(position, "OFAR")
+        self.assertEqual(len({(a, b) for row in rows for a, b in zip(row, row[1:])}), 12)
+        self.assertEqual([tuple(switches(k).values()) for k in "OFAR"],
+                         [("0", "0"), ("1", "0"), ("0", "1"), ("1", "1")])
+        for mode, baseline, memory in [(False, False, False), (True, True, False), (True, False, True)]:
+            with self.assertRaises(ValueError):
+                orders(mode, baseline, memory, True)
+
+    def test_flow(self):
+        lines = []
+        case = dict(self.case, name="fixture")
+        increments = dict(insns=50, trace=4, trace_edges=2, trace_poll=1, trace_insns=10,
+                          trace_tail=5, lookup=1, loop_insns=1, extra=4,
+                          direct=10, direct_reset=1, indirect=4, way0=2, way1=1, unlinked=1,
+                          loads=20, load_tlb=16, load_fast=1, gpr_load=10, leaf_load=3)
+        for n, m in enumerate(trace(), 1):
+            lines.append(f"iNTPhase {m.phase} {m.ns} {m.engine} {m.translate} {m.blocks} {m.events}")
+            lines.append("iNTX1 " + " ".join(f"{k}={n * increments.get(k, 0)}" for k in sorted(FIELDS)))
+            lines.append(f"iUWPFrame {m.ns // 1000} {m.phase}")
+        text = "\n".join(lines)
+        rows = {r["phase"]: r for r in flow_rows(case, text)}
+        r = rows["repeat"]
+        self.assertEqual((r["charged"], r["region_slots"], r["trace_taken"], r["reloads"]),
+                         (420, 112, 7, 91))
+        self.assertEqual((r["load_slow"], r["direct_link_pct"], r["indirect_link_pct"]),
+                         (21, "90.00000", "50.00000"))
+        self.assertEqual((r["tlb_pct"], r["window_of_misses_pct"]), ("80.00000", "25.00000"))
+        self.assertEqual(rows["first"]["charged"], r["charged"])
+        for bad in ("\n".join([lines[0], *lines[2:]]), text.replace("iNTX1 ", "iNTX1 cas=0 ", 1),
+                    text.replace("insns=50 ", "insns=101 ", 1), text.replace(" loads=", " wrong=", 1)):
+            with self.assertRaises(ValueError):
+                snapshots(bad)
+        with self.assertRaises(ValueError):
+            list(flow_rows(case, text.replace("load_fast=1 ", "load_fast=5 ", 1)))
+
+    def test_swift_attribution(self):
+        self.assertEqual(category(b"_swift_getGenericMetadata"), "metadata")
+        self.assertEqual(category(b"_swift_getAssociatedTypeWitness"), "witness")
+        self.assertEqual(category(b"_swift_bridgeObjectRetain"), "arc")
+        self.assertEqual(category(b"<redacted>"), "unknown")
+        index = RuntimeIndex([10, 14, 20], 25, {10: "arc", 20: "cast"})
+        self.assertEqual([index.lookup(n) for n in (9, 10, 14, 19, 24, 25)],
+                         ["unknown", "arc", "unknown", "unknown", "cast", "unknown"])
+        log = "".join("iUWPGuestPC c /usr/lib/swift/libswiftCore.dylib\niUWPGuestPC c UIKitCore\n"
+                      f"iUWPFrame {m.ns // 1000} {m.phase}\n" for m in trace())
+        rows = list(sample_rows(dict(self.case, name="test"), log, index))
+        self.assertEqual(len(rows), 6)
+        self.assertEqual([(r["samples"], r["arc"], r["arc_est_ms"]) for r in rows[:3]],
+                         [(4, 2, "1.000"), (10, 5, "2.500"), (14, 7, "3.500")])
+
     def test_guest_series(self):
         case = dict(self.case, name="fixture", rgb="expected")
         markers = "".join(f"iUWPFrame {m.ns // 1000} {m.phase}\n" for m in trace())
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             manifest = root / "runs.csv"
-            for baseline, pair in ((False, False), (True, False), (False, True)):
+            for baseline, pair, matrix in ((False, False, False), (True, False, False),
+                                           (False, True, False), (False, False, True)):
                 lines = ["case,round,position,host,elapsed_ns,submits,rgb_sha256\n"]
-                for group, seq in enumerate(orders(True, baseline, pair), 1):
+                for group, seq in enumerate(orders(True, baseline, pair, matrix), 1):
                     for pos, key in enumerate(seq, 1):
                         lines.append(f"fixture,{group},{pos},{key},40000000,4,expected\n")
                         (root / f"0-{group}-{key}.log").write_text(markers, encoding="utf-8")
                 manifest.write_text("".join(lines), encoding="utf-8")
-                rows = list(summarize(root, [case], True, baseline, pair))
+                rows = list(summarize(root, [case], True, baseline, pair, matrix))
                 self.assertEqual(len(rows), len(lines) - 1)
                 self.assertEqual(rows[0]["repeat_ms"], "7.000")
-                if baseline or pair:
+                if baseline or pair or matrix:
                     self.assertEqual(rows[0]["loaded_through_first_ms"], "15.000")
                     self.assertEqual(rows[0]["first_compose_ms"], "5.000")
                 else:
@@ -115,7 +171,7 @@ class PhaseReport(unittest.TestCase):
                 for broken in (lines[:-1], lines + lines[1:2]):
                     manifest.write_text("".join(broken), encoding="utf-8")
                     with self.assertRaises(ValueError):
-                        list(summarize(root, [case], True, baseline, pair))
+                        list(summarize(root, [case], True, baseline, pair, matrix))
 
     def test_incomplete_or_overlapping(self):
         marks = trace()

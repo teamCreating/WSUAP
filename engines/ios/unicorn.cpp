@@ -20,6 +20,9 @@ extern "C" void iuwp_rearm_write(uc_engine*, uint64_t, uint64_t);
 #if defined(__x86_64__) || defined(_M_X64)
 extern "C" int32_t iuwp_svc_registers(uc_engine*, uint64_t[8]);
 extern "C" void iuwp_enable_identity_ram(uc_engine*);
+#ifdef IUWP_X1_STAGE1
+extern "C" void iuwp_x1_marker(uc_engine*);
+#endif
 extern "C" uc_err iuwp_paged_unmap(uc_engine*, uint64_t, uint64_t);
 extern "C" uc_err iuwp_paged_protect(uc_engine*, uint64_t, uint64_t, uint32_t);
 extern "C" size_t iuwp_native_bytes();
@@ -328,6 +331,9 @@ class Engine final : public Memory {
                 auto intr = t.interrupts + (t.interruptStart ? stamp - t.interruptStart : 0);
                 phases->report(tag, stamp - t.start, emu - intr, t.translation[0],
                                t.translation[1], t.tlbFills);
+#ifdef IUWP_X1_STAGE1
+                iuwp_x1_marker(uc);
+#endif
             }
             return;
         }

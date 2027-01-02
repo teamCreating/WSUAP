@@ -28,13 +28,15 @@ try {
         Get-Content "$out/check.log" -Tail 8
         throw 'X1 verification failed.'
     }
+    & "$out/check.exe" stage1
+    if ($LASTEXITCODE) { throw 'X1 memory, profiling or register checks failed.' }
 } finally {
     $env:IUWP_REGION_STATS = $oldStats
     $env:IUWP_REGION_CACHE = $oldCache
 }
 & "$root/.venv/Scripts/python.exe" -B "$PSScriptRoot/cache_check.py" "$out/check.exe"
 if ($LASTEXITCODE) { throw 'X1 cache verification failed.' }
-& $zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -Wall -Wextra -municode `
+& $zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -Wall -Wextra -municode -DIUWP_X1_STAGE1 `
     "-I$root/third_party/idroid" "-I$out/include" "-I$root/src" `
     "$root/src/main.cpp" "$root/src/windows/desktop.cpp" "$root/../engines/ios/unicorn.cpp" `
     $archive -luser32 -lgdi32 -lbcrypt -lntdll -lole32 -luuid -limm32 -lws2_32 -liphlpapi `

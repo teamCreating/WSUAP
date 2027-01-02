@@ -312,8 +312,13 @@ static void dispatch(unsigned kind, unsigned seed, unsigned klass, bool invalida
 }
 
 #include "check-fields.inc"
+#include "check-stage1.inc"
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "stage1")) {
+        check_stage1();
+        return 0;
+    }
     if (argc == 2) {
         REQUIRE(!strcmp(argv[1], "dispatch") || !strcmp(argv[1], "alternate"));
         CacheProbe probe = {0};
