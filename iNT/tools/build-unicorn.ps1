@@ -107,11 +107,12 @@ if ($Architecture -eq 'x64') {
         $stageTwo = "$directory/stage2.patch"
         $stageThree = "$directory/stage3.patch"
         $roadmapThree = "$directory/roadmap3.patch"
+        $simdCopy = "$directory/p7.patch"
         $lookupFiles = 'lookup.inc','x1-x64.inc','x1-fields.inc','x1.h','x1-cache.c',
             'x1-flow.h','x1-window.c','x1-flow.inc','x1-fastmem.inc','x1-registers.inc',
             'x1-tier.inc','x1-target.inc','x1-metadata.inc','x1-dispatch.inc','x1-copy.inc',
             'x1-prewarm.inc' | ForEach-Object { Join-Path $directory $_ }
-        $key += " lookup $((Get-FileHash -LiteralPath (@($lookup, $links, $writable, $stageOne, $stageTwo, $stageThree, $roadmapThree) + $lookupFiles)).Hash -join ' ')"
+        $key += " lookup $((Get-FileHash -LiteralPath (@($lookup, $links, $writable, $stageOne, $stageTwo, $stageThree, $roadmapThree, $simdCopy) + $lookupFiles)).Hash -join ' ')"
     }
     $key += " $((Get-FileHash -LiteralPath $regions).Hash)"
     $nativeBodies = "$PSScriptRoot/unicorn/native-bodies.patch"
@@ -339,6 +340,9 @@ try {
             (Get-Content -LiteralPath $roadmapThree -Raw).Replace("`r`n", "`n") |
                 git -C $repo apply --cached --whitespace=error -
             if ($LASTEXITCODE) { throw 'Cannot apply X1 SIMD, polling and prewarm changes' }
+            (Get-Content -LiteralPath $simdCopy -Raw).Replace("`r`n", "`n") |
+                git -C $repo apply --cached --whitespace=error -
+            if ($LASTEXITCODE) { throw 'Cannot apply X1 continuous SIMD copies' }
             Copy-Item -LiteralPath $lookupFiles -Destination $stage
             $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($key))
             '#define X1_VERSION "' + [Convert]::ToHexString($digest) + '"' |

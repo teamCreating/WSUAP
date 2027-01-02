@@ -1,0 +1,70 @@
+--- a/qemu/tcg/i386/tcg-target.inc.c
++++ b/qemu/tcg/i386/tcg-target.inc.c
+@@ -1996,12 +1996,12 @@
+     if (l->iuwp_qmem) {
+         /* Both directions use the four load arguments and a descriptor.
+          * Vector state is in the CPU environment at every helper call. */
+-        unsigned desc = l->iuwp_qmem & ~X1_Q_COPY;
++        unsigned desc = l->iuwp_qmem & (X1_Q_COPY - 1);
+         tcg_out_sti(s, TCG_TYPE_I32, desc, TCG_REG_ESP, TCG_TARGET_CALL_STACK_OFFSET);
+         tcg_out_call(s, (tcg_insn_unit *)iuwp_qmem_mmu);
+         /* The helper may clobber every volatile vector register. */
+-        if ((l->iuwp_qmem & X1_Q_COPY) && !(desc & IUWP_Q_STORE))
+-            x1_restore_copy(s, desc);
++        if (l->iuwp_qmem & X1_Q_COPY)
++            x1_restore_copy(s, l->iuwp_qmem);
+         tcg_out_jmp(s, l->raddr);
+         return true;
+     }
+@@ -2472,28 +2472,25 @@
+                      store ? offsetof(CPUTLBEntry, addr_write)
+                            : offsetof(CPUTLBEntry, addr_read));
+     bool copy = (desc & X1_Q_COPY) != 0;
+-    if (copy && store) x1_metric(s, X1_M_copy_bytes, count * 16);
+-    for (unsigned i = 0; i < count; ++i) {
+-        unsigned reg = iuwp_q_reg(desc, i);
+-        int off = offsetof(CPUARMState, vfp.zregs[reg].d[0]);
+-        if (copy) {
++    if (copy) {
++        if (store) x1_metric(s, X1_M_copy_bytes, count * 16);
++        x1_emit_copy(s, args[2], addr);
++    } else {
++        for (unsigned i = 0; i < count; ++i) {
++            unsigned reg = iuwp_q_reg(desc, i);
++            int off = offsetof(CPUARMState, vfp.zregs[reg].d[0]);
+             if (store) {
+-                x1_lane(s, OPC_MOVDQU_WxVx, i, TCG_REG_L1, addr, i * 16);
++                iuwp_move_q(s, OPC_MOVDQU_VxWx, TCG_AREG0, -1, off);
++                iuwp_move_q(s, OPC_MOVDQU_WxVx, TCG_REG_L1, addr, i * 16);
+             } else {
+-                x1_lane(s, OPC_MOVDQU_VxWx, i, TCG_REG_L1, addr, i * 16);
+-                x1_lane(s, OPC_MOVDQU_WxVx, i, TCG_AREG0, -1, off);
++                iuwp_move_q(s, OPC_MOVDQU_VxWx, TCG_REG_L1, addr, i * 16);
++                iuwp_move_q(s, OPC_MOVDQU_WxVx, TCG_AREG0, -1, off);
+             }
+-        } else if (store) {
+-            iuwp_move_q(s, OPC_MOVDQU_VxWx, TCG_AREG0, -1, off);
+-            iuwp_move_q(s, OPC_MOVDQU_WxVx, TCG_REG_L1, addr, i * 16);
+-        } else {
+-            iuwp_move_q(s, OPC_MOVDQU_VxWx, TCG_REG_L1, addr, i * 16);
+-            iuwp_move_q(s, OPC_MOVDQU_WxVx, TCG_AREG0, -1, off);
+         }
+     }
+     TCGLabelQemuLdst *l = add_qemu_ldst_label(s, true, true, false, oi,
+                                                0, 0, addr, 0, s->code_ptr, labels);
+-    l->iuwp_qmem = desc;
++    l->iuwp_qmem = args[2];
+ }
+
+ static void tcg_out_iuwp_stp(TCGContext *s, const TCGArg *args)
+--- a/qemu/tcg/tcg-ldst.inc.c
++++ b/qemu/tcg/tcg-ldst.inc.c
+@@ -29,7 +29,7 @@
+     bool iuwp_check_load_exit;
+     bool iuwp_pair;
+     bool iuwp_lse, iuwp_cas;
+-    uint16_t iuwp_qmem;
++    uint64_t iuwp_qmem;
+     uint8_t iuwp_store_rt2;
+ #endif
+     TCGMemOpIdx oi;

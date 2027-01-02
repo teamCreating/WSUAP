@@ -18,6 +18,11 @@ $archive = Join-Path $out 'unicorn.a'
 & $zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra "-I$out/include" `
     "$PSScriptRoot/check.c" $archive -lcrypt32 -lbcrypt -o "$out/check.exe"
 if ($LASTEXITCODE) { throw 'Cannot build the region tests.' }
+& $zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra "-I$out/include" `
+    "$PSScriptRoot/check-p7.c" $archive -lcrypt32 -lbcrypt -o "$out/check-p7.exe"
+if ($LASTEXITCODE) { throw 'Cannot build the X1 SIMD tests.' }
+& "$out/check-p7.exe"
+if ($LASTEXITCODE) { throw 'X1 SIMD forwarding checks failed.' }
 $oldStats = $env:IUWP_REGION_STATS
 $oldCache = $env:IUWP_REGION_CACHE
 try {
