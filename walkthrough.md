@@ -6452,3 +6452,9 @@ Built the Rust workspace and both native launchers, reusing graphics binaries fr
 Removed 25 isolated WinUI test profiles, eight staging and verification directories from releases 0.1.2 through 0.1.4, a temporary boot test volume and 31 experiment volume copies under .local/exp-ab, p0 and ro-ab. The experiment scripts recreate the copies from launcher-stock. Kept the source volume, separate reports and logs, release packages, firmware, worktrees and active builds.
 
 Verified the selected paths were gone and the launcher-stock boot metadata remained. Free space on C increased from 2.05 to 37.39 GiB during cleanup. Only this record is tracked. No product code changed.
+
+## 2027-01-02 21:30:32 UTC+08:00 — WSUAP v0.1.7 for Windows x64
+
+Published https://github.com/teamCreating/WSUAP/releases/tag/v0.1.7 from 873e05a with the dual iOS and macOS launcher. Kept Latest for rolling snapshots. Built both WinUI launchers and X1 in a detached checkout with the pinned WSM runtime and unchanged host components from the previous build. Excluded concurrent CPU and X1 experiments.
+
+Verified X1 differential, cross-block and cache tests, extracted runtime tests, native launcher checks, platform switching, tray restoration and TapLamp on all three iOS backends. Compared 16 files in each package against the tested binaries and resources. Verified the MSIX signature, publisher continuity, all four uploaded SHA-256 digests and the public Git tag. No real macOS guest boot or MSIX installation was performed.
