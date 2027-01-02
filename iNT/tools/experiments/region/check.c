@@ -329,6 +329,11 @@ int main(int argc, char **argv) {
                               "IUWP_X1_PREWARM", "IUWP_X1_PACK_REPORT"};
     for (unsigned i = 0; i < sizeof settings / sizeof *settings; ++i)
         REQUIRE(!_putenv_s(settings[i], ""));
+    if (argc != 2 || strncmp(argv[1], "p9-", 3)) {
+        REQUIRE(!_putenv_s("IUWP_X1_EARLY", ""));
+        REQUIRE(!_putenv_s("IUWP_X1_EXIT_TEMPLATE", ""));
+        REQUIRE(!_putenv_s("IUWP_X1_EARLY_REPORT", ""));
+    }
     if (argc == 2 && !strncmp(argv[1], "p9-", 3)) {
         check_p9(argv[1] + 3);
         return 0;

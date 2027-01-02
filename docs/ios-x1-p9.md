@@ -1,5 +1,7 @@
 # X1 P9 coverage on SwiftUI release IPAs
 
+This study covers the cache at `06ffab2`. The [next study](ios-x1-p9-early.md) measures lookup before decoding and reuse of x64 exit templates against that build.
+
 Expanded P9 replayed a median of 123,953 bodies in Calculator and 177,534.5 in FileManager, up from 512 in both. During separate startup profiles, reused code covered 37.63% and 39.03% of first-frame translations. The timing study found no reliable first-frame improvement over the prior cache. Keep P9 opt-in.
 
 [Comparison table](ios-x1-p9-table.csv) · [All paired estimates](ios-x1-p9-summary.csv) · [Raw runs](ios-x1-p9-runs.csv) · [Repeat runs](ios-x1-p9-replay.csv) · [Adjusted estimates](ios-x1-p9-rechecked.csv) · [Phase counters](ios-x1-p9-coverage.csv) · [Setup samples](ios-x1-p9-setup.csv)

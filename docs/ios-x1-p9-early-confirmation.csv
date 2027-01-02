@@ -1,0 +1,7 @@
+case,phase,frames,rgb,pack_loaded,pack_hits,pack_reused,pack_added,pack_saved,pack_rejected,pack_prepared,pack_replayed,early_hits,early_words,reset_stubs,startup_translations,startup_early,startup_replays,startup_words,startup_stubs
+Calculator,train,10,ebd92ba315398c07300d34a41f00cca3ba4c75ee6e6fb894fdac36adf40ccad5,0,0,60,124228,1,0,0,0,0,0,0,,,,,
+Calculator,warm,10,ebd92ba315398c07300d34a41f00cca3ba4c75ee6e6fb894fdac36adf40ccad5,124228,70,0,0,0,0,124218,124162,120644,282088,0,,,,,
+Calculator,instrumented,10,ebd92ba315398c07300d34a41f00cca3ba4c75ee6e6fb894fdac36adf40ccad5,124228,70,0,0,0,0,124218,124121,120604,282006,0,287375,105209,108150,244410,0
+FileManager,train,4,1e0bffa4edfc91be5d1888404c56dbe78f725c5ff730398a257315bbd043b73d,0,0,72,177600,1,0,0,0,0,0,0,,,,,
+FileManager,warm,4,1e0bffa4edfc91be5d1888404c56dbe78f725c5ff730398a257315bbd043b73d,177600,82,0,0,0,0,177590,177520,172504,394592,0,,,,,
+FileManager,instrumented,4,1e0bffa4edfc91be5d1888404c56dbe78f725c5ff730398a257315bbd043b73d,177600,82,0,0,0,0,177590,177554,172539,394667,0,375430,142403,146523,325532,0

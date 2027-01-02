@@ -18,6 +18,30 @@ static void check_p9_many(unsigned count)
     OK(uc_close(uc));
 }
 
+// Time only first translation and traversal. Run all 1,536 short blocks
+// exactly once, with one conditional fall-through per two direct edges.
+static void bench_p9_replay(void)
+{
+    enum { GROUPS = 512 };
+    uint32_t code[GROUPS][7];
+    for (unsigned i = 0; i < GROUPS; ++i) {
+        code[i][0] = code[i][3] = code[i][5] = 0x91000442; // ADD X2, X2, #1
+        code[i][1] = 0xf100001f;                          // CMP X0, #0
+        code[i][2] = 0x54000041;                          // B.NE +8
+        code[i][4] = code[i][6] = 0x14000001;             // B next
+    }
+    uc_engine *uc = open_engine(PAGE, code[0], sizeof code);
+    iuwp_enable_identity_ram(uc);
+    put(uc, R0, 0);
+    put(uc, R2, 0);
+    uint64_t start = cycles();
+    OK(uc_emu_start(uc, CODE, CODE + sizeof code, 0, 0));
+    uint64_t elapsed = cycles() - start;
+    REQUIRE(get(uc, R2) == 3 * GROUPS);
+    OK(uc_close(uc));
+    printf("%u %llu\n", GROUPS, (unsigned long long)elapsed);
+}
+
 static void check_p9_collision(void)
 {
     const uint32_t code[] = {0x91000442, 0x14000001};
@@ -94,6 +118,48 @@ static void check_p9_edges(bool alternate)
     OK(uc_close(uc));
 }
 
+static void p9_watch(uc_engine *uc, uint64_t pc, uint32_t size, void *opaque)
+{
+    (void)uc;
+    REQUIRE(pc == CODE + 4 && size == 4);
+    ++*(unsigned *)opaque;
+}
+
+static void check_p9_guard(const char *mode)
+{
+    // The same bytes as the body fixture. A word-for-word match cannot
+    // override a new exit, observation hook or execute permission change.
+    const uint32_t words[] = {0x91001402, 0x91000c42, 0x14000002, 0, 0x91000442};
+    uc_engine *uc = open_engine(PAGE, words, sizeof words);
+    iuwp_enable_identity_ram(uc);
+    uint64_t end = CODE + sizeof words;
+    unsigned seen = 0;
+    uc_hook hook;
+    if (!strcmp(mode, "stop")) {
+        end = CODE + 4;
+    } else if (!strcmp(mode, "exits")) {
+        uint64_t exits[] = {CODE + 4, end};
+        OK(uc_ctl_exits_enable(uc));
+        OK(uc_ctl_set_exits(uc, exits, 2));
+    } else if (!strcmp(mode, "hook")) {
+        OK(uc_hook_add(uc, &hook, UC_HOOK_CODE, (void *)p9_watch, &seen, CODE+4, CODE+4));
+    } else {
+        REQUIRE(!strcmp(mode, "nx"));
+        OK(uc_mem_protect(uc, CODE, PAGE, UC_PROT_READ | UC_PROT_WRITE));
+    }
+    put(uc, R0, 23);
+    put(uc, R2, 7);
+    uc_err error = uc_emu_start(uc, CODE, end, 0, 0);
+    if (!strcmp(mode, "nx")) {
+        REQUIRE(error == UC_ERR_FETCH_PROT && get(uc, R2) == 7);
+    } else if (!strcmp(mode, "hook")) {
+        REQUIRE(error == UC_ERR_OK && seen == 1 && get(uc, R2) == 32);
+    } else {
+        REQUIRE(error == UC_ERR_OK && get(uc, R2) == 28 && get(uc, UC_ARM64_REG_PC) == CODE + 4);
+    }
+    OK(uc_close(uc));
+}
+
 static void check_p9(const char *name)
 {
     REQUIRE(!_putenv_s("IUWP_X1_PREWARM", "1"));
@@ -101,6 +167,8 @@ static void check_p9(const char *name)
     if (!strcmp(name, "many")) check_p9_many(1536);
     else if (!strcmp(name, "few")) check_p9_many(256);
     else if (!strcmp(name, "collision")) check_p9_collision();
+    else if (!strcmp(name, "replay")) bench_p9_replay();
+    else if (!strncmp(name, "guard-", 6)) check_p9_guard(name + 6);
     else {
         bool alternate = !strcmp(name, "edges-alt");
         bool compact = !strcmp(name, "edges-poll");

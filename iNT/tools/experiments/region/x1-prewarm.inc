@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Private Application Mode cache. Persist only a relocatable x64 prefix.
- * Decode in the current process before trusting any cached control flow.
+ * Check current code and local edge eligibility before using a cached prefix.
  * The shared System Mode native section and its protocol are independent. */
 unsigned x1_isa(void)
 {
@@ -13,17 +13,6 @@ static bool x1_private_body(TCGContext *s)
 {
     return s->lookup.warm && !s->native_in && !s->native_out &&
            !s->native_peer_stats && !s->uc->iuwp_dispatch_stats;
-}
-
-/* Return the displacement width. Only direct, unconditional B/BL and
- * two-way B.cond, CBZ/CBNZ and TBZ/TBNZ have known exit conventions. */
-static unsigned x1_exit_bits(uint32_t w)
-{
-    if ((w & 0x7c000000u) == 0x14000000u) return 26;
-    if ((w & 0x7e000000u) == 0x36000000u) return 14;
-    if ((w & 0x7e000000u) == 0x34000000u ||
-        ((w & 0xff000010u) == 0x54000000u && (w & 15) < 14)) return 19;
-    return 0;
 }
 
 static unsigned x1_shape(TCGContext *s, TranslationBlock *tb)
@@ -118,6 +107,44 @@ static void x1_record_body(TCGContext *s, TranslationBlock *tb, size_t start)
     x1_body_add(s->lookup.pack, &b, s->native_words, ends, s->code_buf + start);
 }
 
+/* On the first reset path in this engine, emit the invariant x64
+ * instructions into the normal code buffer. Preserve the instruction
+ * layout only. PC, TB+edge and the return trampoline are patched locally
+ * each time. Keep the generic backend for out-of-range return jumps. */
+static bool x1_reset_exit(TCGContext *s, uintptr_t block, uint64_t pc)
+{
+    X1ResetStub *stub = &s->lookup.reset;
+    tcg_insn_unit *start = s->code_ptr;
+    if (!stub->size) {
+        tcg_out_opc(s, OPC_MOVL_Iv | P_REXW, TCG_REG_EAX, 0, 0);
+        stub->pc = s->code_ptr - start;
+        tcg_out64(s, 0);
+        tcg_out_st(s, TCG_TYPE_I64, TCG_REG_EAX, TCG_AREG0, offsetof(CPUARMState, pc));
+        tcg_out_opc(s, OPC_LEA | P_REXW, TCG_REG_EAX, 0, 0);
+        tcg_out8(s, 5); /* RAX, [RIP + disp32] */
+        stub->block = s->code_ptr - start;
+        tcg_out32(s, 0);
+        tcg_out8(s, OPC_JMP_long);
+        stub->jump = s->code_ptr - start;
+        tcg_out32(s, 0);
+        size_t n = s->code_ptr - start;
+        s->code_ptr = start;
+        if (n > sizeof stub->code) return false;
+        stub->size = n;
+        memcpy(stub->code, start, n);
+    }
+    intptr_t ptr = block - (uintptr_t)(start + stub->block + 4);
+    intptr_t ret = (uintptr_t)s->tb_ret_addr - (uintptr_t)(start + stub->size);
+    if (ptr != (int32_t)ptr || ret != (int32_t)ret) return false;
+    memcpy(start, stub->code, stub->size);
+    memcpy(start + stub->pc, &pc, sizeof pc);
+    tcg_patch32(start + stub->block, ptr);
+    tcg_patch32(start + stub->jump, ret);
+    s->code_ptr += stub->size;
+    ++s->lookup.stub_hits;
+    return true;
+}
+
 static void x1_emit_exit(TCGContext *s, TranslationBlock *tb, unsigned edge, uint64_t pc)
 {
     const int constants[3] = {0};
@@ -128,9 +155,13 @@ static void x1_emit_exit(TCGContext *s, TranslationBlock *tb, unsigned edge, uin
         tcg_patch32(disp, s->code_ptr - disp - 4);
         set_jmp_reset_offset(s, 1);
         ++iuwp_cond_sites;
+    } else if (s->lookup.templates) {
+        iuwp_emit_jump_slot(s, 0);
+        set_jmp_reset_offset(s, 0);
     } else {
         tcg_out_op(s, INDEX_op_goto_tb, args, constants);
     }
+    if (s->lookup.templates && x1_reset_exit(s, (uintptr_t)tb + edge, pc)) return;
     tcg_out_movi(s, TCG_TYPE_I64, TCG_REG_EAX, pc);
     tcg_out_st(s, TCG_TYPE_I64, TCG_REG_EAX, TCG_AREG0, offsetof(CPUARMState, pc));
     args[0] = (uintptr_t)tb + edge;
@@ -141,13 +172,19 @@ static int x1_replay_body(TCGContext *s, TranslationBlock *tb)
 {
     X1Context *ctx = &s->lookup;
     ++ctx->translations;
-    const X1Body *b = x1_body_find(ctx->pack, tb->pc);
-    if (!b || b->cs_base != tb->cs_base || b->flags != tb->flags ||
-        b->cflags != tb->cflags || b->count != tb->icount ||
-        b->count != s->native_count || tb->size != 4 * b->count ||
-        memcmp(b->words, s->native_words, tb->size)) return 0;
-    unsigned bits = x1_shape(s, tb);
-    if (!bits || !!b->jcc != (bits != 26)) return 0;
+    const X1Body *b = ctx->ready;
+    unsigned bits;
+    if (b) {
+        bits = x1_exit_bits(b->words[b->count - 1]);
+    } else {
+        b = ctx->early ? ctx->deferred : x1_body_find(ctx->pack, tb->pc);
+        if (!b || b->cs_base != tb->cs_base || b->flags != tb->flags ||
+            b->cflags != tb->cflags || b->count != tb->icount ||
+            b->count != s->native_count || tb->size != 4 * b->count ||
+            memcmp(b->words, s->native_words, tb->size)) return 0;
+        bits = x1_shape(s, tb);
+        if (!bits || !!b->jcc != (bits != 26)) return 0;
+    }
     s->code_buf = s->code_ptr = tb->tc.ptr;
     s->pool_labels = NULL;
     s->iuwp_cond_offset = 0;
@@ -202,5 +239,9 @@ static int x1_replay_body(TCGContext *s, TranslationBlock *tb)
     flush_icache_range((uintptr_t)s->code_buf, (uintptr_t)s->code_ptr);
     ++ctx->replayed;
     ctx->conditional += b->jcc != 0;
+    if (ctx->ready) {
+        ++ctx->early_hits;
+        ctx->early_words += b->count;
+    }
     return tcg_current_code_size(s);
 }

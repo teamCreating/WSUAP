@@ -189,3 +189,47 @@
          if (s->tb_jmp_insn_offset) {
              if (a0 == 1 && s->iuwp_cond_offset &&
                  s->iuwp_cond_label->has_value &&
+--- a/qemu/accel/tcg/translator.c
++++ b/qemu/accel/tcg/translator.c
+@@ -63,6 +63,7 @@
+     TCGOp *prev_op = NULL;
+     bool block_hook = false;
+ #ifdef HOST_I386
++    tcg_ctx->lookup.ready = tcg_ctx->lookup.deferred = NULL;
+     tcg_ctx->iuwp_entry_poll = false;
+ #else
+     TCGOp *budget_charge = NULL, *budget_size = NULL;
+@@ -103,6 +104,10 @@
+ #ifdef HOST_I386
+         /* x64 emits the poll directly at the start of the block. */
+         tcg_ctx->iuwp_entry_poll = true;
++        if (tcg_ctx->lookup.early) {
++            extern bool x1_early_block(DisasContextBase *, CPUState *);
++            if (x1_early_block(db, cpu)) return;
++        }
+ #else
+         /* Two 15-bit counters, with bit 15 of each half reserved
+          * for overflow. Enter the normal callback before executing
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -1397,6 +1397,20 @@
+     return get_page_addr_code_hostp(env, addr, NULL);
+ }
+
++/* Only a current, unflagged code TLB hit backed by an executable RAM
++ * page is safe to compare in bulk. Never fill a TLB or invoke MMIO. */
++const uint8_t *x1_fetch_page(CPUArchState *env, target_ulong pc)
++{
++    struct uc_struct *uc = env->uc;
++    target_ulong page = pc & TARGET_PAGE_MASK;
++    CPUTLBEntry *te = tlb_entry(env, cpu_mmu_index(env, true), pc);
++    if (te->addr_code != page || te->paddr > UINT64_MAX - TARGET_PAGE_SIZE) return NULL;
++    MemoryRegion *mr = uc->memory_mapping(uc, te->paddr);
++    if (!mr || !mr->ram || mr->subpage || !(mr->perms & UC_PROT_EXEC) ||
++        mr->addr > te->paddr || mr->end < te->paddr + TARGET_PAGE_SIZE) return NULL;
++    return (const uint8_t *)((uintptr_t)pc + te->addend);
++}
++
+ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
+                            CPUIOTLBEntry *iotlbentry, uintptr_t retaddr,
+                            CPUTLBEntry *tlbe)

@@ -121,7 +121,7 @@ one line of startup counters at shutdown. Do not share cache files.
 [roadmap3_report.py](roadmap3_report.py) reconstructs the summary.
 [bench-roadmap3.c](bench-roadmap3.c) checks short loops separately.
 
-*** Update File: iNT/tools/experiments/region/Expanded P9 startup cache
+### Expanded P9 startup cache
 
 The [P9 follow-up](../../../../docs/ios-x1-p9.md) compares two generations
 of prewarming with P7 and P8 disabled. Set `IUWP_X1_PREWARM=1` and
@@ -140,6 +140,30 @@ records selected for publication. Link standalone X1 tools with both
 [p9_report.py](p9_report.py) audits the paired runs and optional repeats.
 [p9_profile.py](p9_profile.py) measures startup coverage and pack setup
 independently of the timing study.
+
+### P9 before decode
+
+The [early replay study](../../../../docs/ios-x1-p9-early.md) uses the
+same integer bodies. After training, X1 looks up the guest PC before
+instruction translation. It verifies the current execution mode, page,
+instruction limit, hooks, exit conditions, direct links and every code
+byte. A miss takes the regular frontend. Entries requiring a branch
+target identification check can still match after decoding.
+
+With P9 enabled, `IUWP_X1_EARLY=0` moves matching back after decoding.
+`IUWP_X1_EXIT_TEMPLATE=1` enables experimental x64 reset templates.
+Only early matching defaults to on inside P9. Jump destinations, polls,
+resume points and invalidation remain local to the current engine.
+For diagnostics, `IUWP_X1_EARLY_REPORT=1` counts early hits, guest
+instruction words covered and reset stubs installed at shutdown and
+at each enabled phase marker.
+
+Pass `--early` to all three P9 study tools for the extended schedule.
+Use a saved build from `06ffab2` as the original. Each warm candidate
+starts from a copy of the same frozen training pack. Keep timing and
+instrumented runs separate. For an independent check, use `--confirm`
+with the runner and reporter, then pass its samples to the main
+`--early` report via `--holdout`.
 
 ## Earlier x64 follow-up on P2, P4 and P5
 

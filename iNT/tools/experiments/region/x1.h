@@ -54,11 +54,29 @@ typedef struct {
     uint32_t words[];
 } X1Body;
 
+/* Return the displacement width. Only direct, unconditional B/BL and
+ * two-way B.cond, CBZ/CBNZ and TBZ/TBNZ have known exit conventions. */
+static inline unsigned x1_exit_bits(uint32_t w)
+{
+    if ((w & 0x7c000000u) == 0x14000000u) return 26;
+    if ((w & 0x7e000000u) == 0x36000000u) return 14;
+    if ((w & 0x7e000000u) == 0x34000000u ||
+        ((w & 0xff000010u) == 0x54000000u && (w & 15) < 14)) return 19;
+    return 0;
+}
+
+typedef struct {
+    uint8_t code[40], size, pc, block, jump;
+} X1ResetStub;
+
 typedef struct {
     uint64_t counts[X1_COUNT];
     X1Pack *pack;
     uint64_t translations, replayed, conditional;
-    bool warm;
+    bool warm, early, templates, early_report;
+    const X1Body *ready, *deferred;
+    uint64_t early_hits, early_words, stub_hits;
+    X1ResetStub reset;
     struct TranslationBlock *emitting;
     void *dispatch;
     unsigned conditional_input;
@@ -82,6 +100,7 @@ X1Pack *x1_pack_open(unsigned);
 const X1Block *x1_pack_find(X1Pack *, const X1Key *);
 void x1_pack_add(X1Pack *, const X1Block *);
 const X1Body *x1_body_find(X1Pack *, uint64_t);
+bool x1_pack_ready(const X1Pack *);
 void x1_body_add(X1Pack *, const X1Body *, const uint32_t *, const uint8_t *, const uint8_t *);
 void x1_pack_close(X1Pack *, uint64_t);
 unsigned x1_read(const X1Key *, uint8_t *, uint64_t *);

@@ -232,6 +232,11 @@ static uint32_t *x1_offset(X1Pack *p, uint64_t pc)
     return p->offsets + i;
 }
 
+bool x1_pack_ready(const X1Pack *p)
+{
+    return p->prepared != 0;
+}
+
 const X1Body *x1_body_find(X1Pack *p, uint64_t pc)
 {
     if (!p->prepared) return NULL;

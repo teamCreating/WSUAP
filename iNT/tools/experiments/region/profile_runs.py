@@ -54,7 +54,8 @@ def record(args, case, host, target, settings=None, run=subprocess.run):
                 "IUWP_X1_ARC", "IUWP_X1_PIC", "IUWP_X1_METADATA", "IUWP_X1_STAGE3",
                 "IUWP_X1_CARRY", "IUWP_X1_ARC_LINK", "IUWP_X1_DISPATCH",
                 "IUWP_X1_ROADMAP3", "IUWP_X1_COPY", "IUWP_X1_POLL", "IUWP_X1_PREWARM",
-                "IUWP_X1_PACK_REPORT", "IUWP_DYLD_PREWARM", "IUWP_DYLD_RECORD"):
+                "IUWP_X1_PACK_REPORT", "IUWP_X1_EARLY", "IUWP_X1_EXIT_TEMPLATE",
+                "IUWP_X1_EARLY_REPORT", "IUWP_DYLD_PREWARM", "IUWP_DYLD_RECORD"):
         env.pop(key, None)
     if args.markers_only:
         env.pop("IUWP_PROFILE_PHASES", None)

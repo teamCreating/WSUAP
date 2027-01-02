@@ -46,7 +46,7 @@ def groups(cases, mode, seed=SEED):
 
 def pack_stats(text, key):
     rows = [match.groups() for line in text.splitlines() if (match := PACK.fullmatch(line))]
-    cold, warm = key == "C", key in ("9", "R")
+    cold, warm = key == "C", key in ("9", "R", "L", "E")
     if len(rows) != int(cold or warm):
         raise ValueError("Unexpected number of startup cache reports")
     v = dict(zip(FIELDS, map(int, rows[0]) if rows else [0]*len(FIELDS), strict=True))
@@ -96,7 +96,7 @@ class RoadTiming(CycleTiming):
         bundle, key = next(self.launches)
         if cmd[-1] != bundle:
             raise ValueError("Wrong application in timing schedule")
-        if key in "9CR":
+        if key in "9CREL":
             # One private directory per launch. A warm run cannot train
             # the next one, and a cold run always starts completely empty.
             root = Path(cmd[cmd.index("--library") + 1]).parent / "pack"

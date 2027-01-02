@@ -270,6 +270,13 @@ void iuwp_x1_flow(uc_engine *uc, uint64_t *out)
     memcpy(out, cpu_neg(env_cpu(env))->x1_flow, X1_METRICS_COUNT * sizeof(*out));
 }
 
+static void x1_early_stats(const X1Context *ctx)
+{
+    if (ctx->early_report)
+        fprintf(stderr, "iNTX1Early hits=%" PRIu64 " words=%" PRIu64 " stubs=%" PRIu64 "\n",
+                ctx->early_hits, ctx->early_words, ctx->stub_hits);
+}
+
 /* Keep phase snapshots cumulative. The marker itself is emitted by the
  * same bridge as the guest clock, independently of the host counters. */
 void iuwp_x1_marker(uc_engine *uc)
@@ -279,6 +286,7 @@ void iuwp_x1_marker(uc_engine *uc)
         fprintf(stderr, "iNTX1Coverage translations=%" PRIu64 " replayed=%" PRIu64
                 " conditional=%" PRIu64 "\n", ctx->translations, ctx->replayed,
                 ctx->conditional);
+    x1_early_stats(ctx);
     if (!uc->x1_profile) return;
     uint64_t f[X1_METRICS_COUNT];
     iuwp_x1_flow(uc, f);
@@ -296,6 +304,61 @@ void iuwp_x1_marker(uc_engine *uc)
             c[X1_REFUND], c[X1_WRITABLE]);
 }
 
+/* Called after A64 context initialization and the entry exit check. The
+ * pack contains only prefixes admitted by x1_shape at publication. Check
+ * everything that can change independently of the decoded instructions. */
+bool x1_early_block(DisasContextBase *db, CPUState *cpu)
+{
+    TranslationBlock *tb = db->tb;
+    uc_engine *uc = cpu->uc;
+    TCGContext *t = uc->tcg_ctx;
+    const X1Body *b = x1_body_find(t->lookup.pack, tb->pc);
+    if (!b || b->flags != tb->flags || b->cflags != tb->cflags ||
+        b->cs_base != tb->cs_base || b->count > db->max_insns ||
+        !FIELD_EX32(tb->flags, TBFLAG_ANY, AARCH64_STATE)) return false;
+    DisasContext *dc = container_of(db, DisasContext, base);
+    if (db->singlestep_enabled || dc->ss_active || dc->sctlr_b ||
+        !uc->iuwp_budget || !uc->iuwp_local_stop || !uc->iuwp_identity_ram ||
+        uc->snapshot_level || uc->iuwp_dispatch_stats || uc->x1_metadata ||
+        uc->invalid_error != UC_ERR_OK || t->native_in || t->native_out ||
+        t->native_peer_stats || !QTAILQ_EMPTY(&cpu->breakpoints) ||
+        (tb->cflags & (CF_LAST_IO | CF_NOCACHE | CF_USE_ICOUNT | CF_PARALLEL | CF_INVALID)) ||
+        HOOK_EXISTS(uc, UC_HOOK_CODE) || HOOK_EXISTS(uc, UC_HOOK_BLOCK) ||
+        HOOK_EXISTS(uc, UC_HOOK_TCG_OPCODE) || HOOK_EXISTS(uc, UC_HOOK_MEM_FETCH) ||
+        HOOK_EXISTS(uc, UC_HOOK_EDGE_GENERATED) ||
+        tcg_regset_test_reg(t->reserved_regs, TCG_REG_RBX)) return false;
+    /* A landing pad must pass the current page's BTI check. Keep the
+     * original post-decode matcher for the resulting local IR. */
+    if (dc->btype) {
+        t->lookup.deferred = b;
+        return false;
+    }
+
+    unsigned size = 4 * b->count;
+    if ((tb->pc & 3) || tb->pc > UINT64_MAX - size ||
+        (tb->pc & ~TARGET_PAGE_MASK) + size > TARGET_PAGE_SIZE) return false;
+    if (uc->use_exits) {
+        for (unsigned i = 1; i < b->count; ++i)
+            if (uc_addr_is_exit(uc, tb->pc + 4*i)) return false;
+    } else if (!uc->nested_level || uc->exits[uc->nested_level - 1] - tb->pc < size) {
+        return false;
+    }
+    uint32_t last = b->words[b->count - 1];
+    unsigned bits = x1_exit_bits(last);
+    if (!bits || !!b->jcc != (bits != 26)) return false;
+    uint64_t next = tb->pc + size;
+    int64_t delta = sextract32(last, b->jcc ? 5 : 0, bits);
+    if (!use_goto_tb(dc, b->jcc != 0, next - 4 + delta * 4) ||
+        (b->jcc && !use_goto_tb(dc, 0, next))) return false;
+    extern const uint8_t *x1_fetch_page(CPUARMState *, target_ulong);
+    const uint8_t *code = x1_fetch_page(cpu->env_ptr, tb->pc);
+    if (!code || memcmp(code, b->words, size)) return false;
+    tb->size = size;
+    tb->icount = b->count;
+    t->lookup.ready = b;
+    return true;
+}
+
 void iuwp_x1_prewarm(uc_engine *uc)
 {
     TCGContext *s = uc->tcg_ctx;
@@ -304,6 +367,10 @@ void iuwp_x1_prewarm(uc_engine *uc)
         s->lookup.pack = x1_pack_open(x1_isa());
         s->lookup.warm = s->lookup.pack && !uc->x1_profile && !uc->x1_trace &&
                          !uc->x1_hot && !uc->x1_carry && !s->native_in && !s->native_out;
+        s->lookup.early = s->lookup.warm && x1_pack_ready(s->lookup.pack) &&
+                          x1_setting("IUWP_X1_EARLY", true);
+        s->lookup.templates = s->lookup.warm && x1_setting("IUWP_X1_EXIT_TEMPLATE", false);
+        s->lookup.early_report = x1_setting("IUWP_X1_EARLY_REPORT", false);
     }
 }
 
@@ -311,6 +378,7 @@ void iuwp_region_report(uc_engine *uc)
 {
     if (uc->tcg_ctx && uc->tcg_ctx->lookup.pack) {
         X1Context *ctx = &uc->tcg_ctx->lookup;
+        x1_early_stats(ctx);
         x1_pack_close(ctx->pack, ctx->replayed);
         ctx->warm = false;
         ctx->pack = NULL;

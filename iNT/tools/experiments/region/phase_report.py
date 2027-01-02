@@ -12,6 +12,7 @@ from profile_runs import HERE, orders
 
 PACK = re.compile(r"iNTX1Pack loaded=(\d+) hits=(\d+) reused=(\d+) added=(\d+) "
                   r"saved=([01]) rejected=([01]) prepared=(\d+) replayed=(\d+)")
+EARLY = re.compile(r"iNTX1Early hits=(\d+) words=(\d+) stubs=(\d+)")
 
 
 @dataclass

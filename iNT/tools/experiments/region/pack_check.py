@@ -7,14 +7,26 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from phase_report import PACK
+from phase_report import EARLY, PACK
 
 
-def run(exe, folder, key, **expected):
+def run(exe, folder, key, *, config=None, activity=None, **expected):
     env = dict(os.environ, IUWP_REGION_CACHE=str(folder))
     env.pop("IUWP_REGION_STATS", None)
+    for k in ("EARLY", "EXIT_TEMPLATE", "EARLY_REPORT"):
+        env.pop("IUWP_X1_" + k, None)
+    if config is not None:
+        env.update(IUWP_X1_EARLY=str(config[0]), IUWP_X1_EXIT_TEMPLATE=str(config[1]))
+    if activity is not None:
+        env["IUWP_X1_EARLY_REPORT"] = "1"
     res = subprocess.run([exe, key], capture_output=True, env=env, text=True, timeout=30)
-    match = PACK.fullmatch(res.stderr.strip())
+    log = res.stderr.strip()
+    if activity is not None:
+        detail, _, log = log.partition("\n")
+        counters = EARLY.fullmatch(detail)
+        if not counters or tuple(map(int, counters.groups())) != activity:
+            raise ValueError(f"{key}: expected {activity}, got {res.stderr}")
+    match = PACK.fullmatch(log)
     if res.returncode or not match:
         raise ValueError(f"{key}: {res.stderr}")
     fields = "loaded hits reused added saved rejected prepared replayed".split()
@@ -34,6 +46,11 @@ def check_expansion(exe, root):
     run(exe, d, "p9-many", prepared=1536, replayed=1536, added=0, saved=0)
     d = root / "edges"
     run(exe, d, "p9-edges", added=8, saved=1)
+    run(exe, d, "p9-edges", prepared=8, replayed=8, activity=(8, 17, 0), saved=0)
+    for early in (0, 1):
+        for template in (0, 1):
+            run(exe, d, "p9-edges", config=(early, template), prepared=8, replayed=8,
+                activity=(8 * early, 17 * early, 15 * template), saved=0)
     for name in ("edges", "edges-poll", "edges-alt", "edges"):
         run(exe, d, "p9-" + name, prepared=8, replayed=2 if name == "edges-alt" else 8,
             saved=0, added=0)
@@ -70,6 +87,9 @@ def check(exe, root):
     run(exe, root, "body", prepared=0, replayed=0, saved=1)
     run(exe, root, "body", prepared=1, replayed=1, saved=0)
     run(exe, root, "body-alt", prepared=1, replayed=0, saved=0)
+    for guard in ("stop", "exits", "hook", "nx"):
+        run(exe, root, "p9-guard-" + guard, prepared=1, replayed=0, saved=0, activity=(0, 0, 0))
+    run(exe, root, "body", prepared=1, replayed=1, saved=0)
     with ThreadPoolExecutor(max_workers=4) as pool:
         for i in range(12):
             d = root / str(i)
