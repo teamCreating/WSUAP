@@ -238,4 +238,5 @@
   <data name="JitHint_x1" xml:space="preserve"><value>Experimental x64 region compiler. Other code runs through Unicorn. Reopen apps or the system to apply.</value></data>
   <data name="JitMissing" xml:space="preserve"><value>{0} is unavailable. Check the installed x64 runtime or choose another backend.</value></data>
   <data name="JitInvalid" xml:space="preserve"><value>The saved backend is unknown. Unicorn is selected.</value></data>
+  <data name="EndMacSessions" xml:space="preserve"><value>Close macOS guests and exit WSM from the system tray before updating.</value></data>
 </root>

@@ -54,7 +54,7 @@ WSM runs the same ARM64 sample with its interpreter, baseline JIT and Dynarmic. 
 
 ### Set up the Windows launcher
 
-Follow the [WinUI 3 launcher guide](launcher/README.md), run `./build.ps1 -Launcher` and open `build/Launcher/WSUAP.Launcher.exe`. The C++/WinRT window uses the [WSM launcher](https://github.com/teamCreating/wsm/tree/b054a4d59f398e1c2b21d7d4a3ecb19167c84c9d/launcher) layout. Choose an existing system directory on Home or open Firmware to install an IPSW from disk or the Apple CDN. The launcher can start system mode and manage IPA packages. See [Windows builds and verification](docs/windows-release.md) for prebuilt packages.
+Initialize the pinned WSM sources with `git submodule update --init --recursive wsmyushu`. Follow the [WinUI 3 launcher guide](launcher/README.md), run `./build.ps1 -Launcher` and open `build/Launcher/WSUAP.Launcher.exe`. Choose **iOS** in the title bar for IPSW setup, system sessions and IPA management. Choose **macOS (WSM)** for the [upstream WSM instance and firmware manager](wsmyushu/launcher/README.md). Both windows can run at once. The standalone macOS CLI continues to use `wsm/`. See [Windows builds and verification](docs/windows-release.md) for packages.
 
 ## Run an IPA on Windows
 

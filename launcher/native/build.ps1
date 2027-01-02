@@ -1,5 +1,10 @@
 #requires -Version 7.3
-param([Parameter(Mandatory)][version]$Version)
+param(
+    [Parameter(Mandatory)][version]$Version,
+    [switch]$IosOnly,
+    [switch]$UseBuiltMacRuntime,
+    [ValidatePattern('^Launcher(-[A-Za-z0-9]+)*$')][string]$OutputName = 'Launcher'
+)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 . "$root/tools/wsm/dynarmic.ps1"
@@ -57,6 +62,10 @@ END
 "@ | Set-Content Launcher.rc -Encoding ascii
     Invoke-ProbeTool msbuild.exe "$root/launcher/WSUAP.Launcher.vcxproj" /p:Platform=x64 /p:Configuration=Release /v:minimal
     $bin = "$root/build/LauncherNative/bin"
+    if (!$IosOnly) {
+        $options = @(if ($UseBuiltMacRuntime) { '-UseBuiltRuntime' })
+        Invoke-ProbeTool pwsh -NoProfile -File "$root/launcher/build-macos.ps1" @options
+    }
     $stage = [IO.Directory]::CreateDirectory("$root/build/Launcher-stage-$([guid]::NewGuid().ToString('N'))").FullName
     Get-ChildItem -LiteralPath $bin -Exclude *.lib,*.exp,*.pdb,*.winmd,*.ilk | Copy-Item -Destination $stage -Recurse
     [void][IO.Directory]::CreateDirectory("$stage/Assets")
@@ -69,7 +78,15 @@ END
     foreach ($name in 'WSUAP.Launcher.exe','WSUAP.Launcher.pri','App.xbf','Microsoft.UI.Xaml.dll','Assets/Workspace.svg') {
         if (!(Test-Path "$stage/$name")) { throw "Missing launcher file $name" }
     }
-    $output = "$root/build/Launcher"
+    if (!$IosOnly) {
+        $MacDirectory = "$root/wsmyushu/target/wsuap/target/launcher"
+        Copy-Item -LiteralPath $MacDirectory -Destination "$stage/wsmyushu" -Recurse -Exclude *.pdb,*.exp,*.lib,*.winmd,*.ilk
+        foreach ($name in 'Wsm.Launcher.exe','Wsm.Guest.exe','wsm.exe','wsm_host.dll','wsm-fwprep.exe',
+                         'wsm-launcher-store.exe','wsm_reims.dll','GPUBundles/reims-graphics.bundle/Contents/Info.plist') {
+            if (!(Test-Path -LiteralPath "$stage/wsmyushu/$name" -PathType Leaf)) { throw "Missing WSM component $name" }
+        }
+    }
+    $output = "$root/build/$OutputName"
     $previous = "$root/build/LauncherNative/previous-$([guid]::NewGuid().ToString('N'))"
     if (Test-Path $output) { [IO.Directory]::Move($output,$previous) }
     try { [IO.Directory]::Move($stage,$output) }

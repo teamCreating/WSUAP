@@ -1,6 +1,12 @@
 # Windows 上的 WSUAP 启动器
 
-首页沿用 [WSM 的 C++/WinRT 启动器](https://github.com/teamCreating/wsm/tree/b054a4d59f398e1c2b21d7d4a3ecb19167c84c9d/launcher) 布局。左侧可切换首页、固件库、系统模式和应用库。设置固定在侧栏底部。标题栏返回按钮或 Alt+左方向键可返回上一页。无需另装 WSM。
+标题栏提供 **iOS** 和 **macOS (WSM)** 两个入口，默认进入 iOS。两个平台使用各自的原生 WinUI 3 窗口。切换时会激活对应窗口，保留原窗口的页面、下载和运行中的客户机。
+
+- **iOS** 使用原有系统目录、应用库、开发者设置和 JIT 偏好。可在侧栏进入固件库、系统模式、应用库和设置。
+- **macOS (WSM)** 使用 [上游启动器](../wsmyushu/launcher/README.md) 和独立的 WSM 运行时。可创建和导入实例、管理固件、配置显示和存储、查看运行预览、诊断与日志。WSM 在 `%LOCALAPPDATA%\WSM` 管理实例库。关掉主窗口会保留托盘服务，再点 macOS 可恢复。更新前请先关闭客户机，再从托盘退出 WSM。
+- macOS 客户机沿用上游 Windows 11 x64、Vulkan 和 D3D12 要求。首次使用从 macOS 固件库下载或导入对应的 IPSW，也可关联已准备的 macOS 运行目录。iOS 与 macOS 分别管理固件和数据卷。
+
+## iOS 首页
 
 首次打开时，首页可选择 IPSW、导入系统目录或进入固件库。配置系统后，首页提供系统模式、应用库和固件库三个入口。
 
@@ -9,7 +15,9 @@
 在 Windows 10 22H2 x64 上使用 WinUI 3。构建需要 PowerShell 7.3+、Visual Studio 2026 Build Tools（含 Windows SDK 和 C++ 工具）、Git、uv，以及[系统模式的本机工具链](../docs/ios-system-mode.md#1-构建图形宿主)。在项目根目录运行以下命令。
 
 ```powershell
-# 首次准备系统图形后端。已有 wsm_reims.dll 或外部 WSM_REIMS_DLL 时可跳过。
+git submodule update --init --recursive wsmyushu
+rustup toolchain install 1.98.1-x86_64-pc-windows-msvc --profile minimal
+# 首次准备 iOS 系统图形后端。已有 wsm_reims.dll 或外部 WSM_REIMS_DLL 时可跳过。
 ./wsm/scripts/build-vgpu.ps1
 ./build.ps1 -Launcher
 ./build/Launcher/WSUAP.Launcher.exe
@@ -17,7 +25,7 @@
 
 启动器使用 C++/WinRT 和 WinUI 3。应用入口和页面模板位于 `App.xaml` 和 `App.xaml.cpp`，控制器和服务位于 `native/`。构建脚本通过 NuGet 还原 Windows App SDK，并校验 nlohmann/json 和 miniz 下载。启动器进程不依赖 .NET，安装、启动和诊断沿用现有 PowerShell 与 Python 工具。WSM 界面和插图的许可见 [WSM-LICENSE.txt](native/WSM-LICENSE.txt)。
 
-已有 x64 宿主、UIKit、会话桥、系统图形组件、Python 环境和固件工具时，可用 `./launcher/build.ps1` 单独重建界面。构建输出包含 Windows App SDK 运行时。保留项目目录结构，启动器使用仓库里的 iNT 和 PowerShell 脚本。
+已有 iOS 运行时可运行 `./launcher/build.ps1` 构建两端界面和 WSM 运行时。首次构建需要联网获取 [WSM 图形桥依赖](../wsmyushu/docs/reims-vgpu.md)。已编译当前版本的 macOS 宿主和图形桥时可加 `-UseBuiltMacRuntime`。只构建 iOS 界面时用 `-IosOnly`。构建输出包含 Windows App SDK 运行时。保留项目目录结构，启动器使用仓库里的 iNT 和 PowerShell 脚本。
 
 界面参照 Microsoft 的[响应式布局断点](https://learn.microsoft.com/zh-cn/windows/apps/design/layout/screen-sizes-and-breakpoints-for-responsive-design)。内容区域宽度达到 1008 有效像素时，安装步骤和启动模式并排显示。640 有效像素及以下时缩小页边距，应用库操作移到搜索框下方。
 
@@ -88,6 +96,9 @@
 
 ```powershell
 ./launcher/test.ps1
+./launcher/test-platform.ps1
+./wsmyushu/launcher/tests/Resources.ps1
+./wsmyushu/launcher/tests/Launcher.ps1 -Directory ./build/Launcher/wsmyushu
 ./launcher/test.ps1 -Sysroot D:/ios/firmware -Ipa ./iNT/build/TapLamp.ipa -Identifier org.ioswine.fixture.taplamp -TestGuestWindow
 ./iNT/.venv/Scripts/python.exe -B ./iNT/tools/firmware/test_phase5a_services.py
 ```

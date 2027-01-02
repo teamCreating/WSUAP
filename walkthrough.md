@@ -6440,3 +6440,9 @@ Verified the 424 prior and 558 new differential cases, the latter in both instru
 ## 2027-01-02 20:22:00 UTC+08:00 — Integrate the concurrent upstream README change
 
 Merged the upstream alpha status notice with X1 stage one in an isolated checkout. The change affects only documentation. The tested code, measurements and other local work remain independent.
+
+## 2027-01-02 20:24:53 UTC+08:00 — Select macOS or iOS from either WinUI launcher
+
+Pinned teamCreating/wsm at d3c2631 in the root wsmyushu submodule and retained the existing CLI tree. A build-time patch adds the shared platform picker to a private copy of the upstream launcher. Each platform owns its native windows and session lifetime so switching preserves the iOS application library and WSM instance, firmware and tray workflows. Block installer replacement while WSM windows are active. Updated CI, build options, documentation and UI automation.
+
+Built the Rust workspace and both native launchers, reusing graphics binaries from matching vGPU sources. Verified the assembled Launcher-Dual build, reciprocal switching, tray restoration, upstream launcher tests, simulated multi-guest sessions and iOS storage, capabilities, IPA library and TapLamp on Unicorn, Dynarmic and X1. Stabilized UI tests by waiting for guest initialization and focusing the backend selector. A real macOS boot, installer replacement and MSIX packaging remain untested.

@@ -116,6 +116,10 @@ IAsyncAction offer() {
             command(L"Release");
         co_return;
     }
+    if (wsuap_platform::macRunning(paths.bin)) {
+        notice(tr(L"EndMacSessions"), Severity::Warning);
+        co_return;
+    }
     if (active || booting) {
         notice(tr(L"EndSessions"), Severity::Warning);
         co_return;

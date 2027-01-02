@@ -27,7 +27,7 @@
 
 ## 快速开始
 
-想从 Windows 窗口完成 iOS 安装和启动，请参阅 [WinUI 3 启动器](launcher/README.md)。按说明准备好依赖后，运行 `./build.ps1 -Launcher`，打开 `build/Launcher/WSUAP.Launcher.exe`。首次使用可从 Apple CDN 下载 IPSW，或选择已有固件和系统目录。安装后可启动系统模式，也可在应用库中安装、搜索、更新、启动和卸载 IPA。
+先运行 `git submodule update --init --recursive wsmyushu`，按 [WinUI 3 启动器指南](launcher/README.md) 准备依赖，运行 `./build.ps1 -Launcher` 后打开 `build/Launcher/WSUAP.Launcher.exe`。标题栏选择 **iOS** 可安装 IPSW、启动系统和管理 IPA，选择 **macOS (WSM)** 可使用[上游 WSM 启动器](wsmyushu/launcher/README.md) 管理固件、创建和导入实例。两个平台可同时运行。原 macOS 命令行仍使用 `wsm/`。
 
 在 **Windows x64** 上安装 Git 和 PowerShell 7.3 或更高版本。打开仓库根目录，按目标选择下面一组命令。两个示例都使用仓库自带的程序，无需 Apple 固件。首次构建需要联网下载依赖。
 

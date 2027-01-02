@@ -3,6 +3,7 @@
 #include "pch.h"
 #include "App.xaml.h"
 #include "Services.h"
+#include "PlatformSwitch.h"
 #include "../../iNT/src/windows/guest_commands.hpp"
 #include <commctrl.h>
 #pragma comment(lib, "comctl32.lib")
@@ -136,6 +137,8 @@ struct Launcher : std::enable_shared_from_this<Launcher> {
         root = layout(L"Shell");
         nav = find<NavigationView>(L"Nav");
         caption = find<TitleBar>(L"Caption");
+        caption.RightHeader().as<StackPanel>().Children().InsertAt(
+            0, wsuap_platform::picker(hwnd(), wsuap_platform::Platform::ios));
         window.ExtendsContentIntoTitleBar(true);
         window.SystemBackdrop(Media::MicaBackdrop());
         window.Title(caption.Title());

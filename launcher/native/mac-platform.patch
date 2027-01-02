@@ -1,0 +1,17 @@
+diff --git a/Launcher.cpp b/Launcher.cpp
+--- a/Launcher.cpp
++++ b/Launcher.cpp
+@@ -1,5 +1,6 @@
+ #include "pch.h"
+ #include "App.xaml.h"
+ #include "Ui.h"
++#include "PlatformSwitch.h"
+ #include "Creation.h"
+ #include "Details.h"
+@@ -321,5 +322,6 @@
+         homeAction(L"ManageFirmware",L"HomeFirmware",[this] { navigate(L"firmware"); });
+         caption = windowFrame(main,library,tr(L"AppName"));
++        caption.RightHeader(wsuap_platform::picker(hwnd(main),wsuap_platform::Platform::mac));
+         caption.IsBackButtonVisible(true);
+         caption.IsBackButtonEnabled(false);
+         caption.IsPaneToggleButtonVisible(true);

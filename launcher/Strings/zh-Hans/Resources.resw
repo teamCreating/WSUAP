@@ -238,4 +238,5 @@
   <data name="JitHint_x1" xml:space="preserve"><value>实验性 x64 区域编译器，未覆盖的代码由 Unicorn 执行。重新启动应用或系统后生效。</value></data>
   <data name="JitMissing" xml:space="preserve"><value>{0} 不可用。请检查 x64 运行时是否完整，或选择其他后端。</value></data>
   <data name="JitInvalid" xml:space="preserve"><value>保存的后端无法识别，已选择 Unicorn。</value></data>
+  <data name="EndMacSessions" xml:space="preserve"><value>请先关闭 macOS 客户机，再从系统托盘退出 WSM，之后即可更新。</value></data>
 </root>

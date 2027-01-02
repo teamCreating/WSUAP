@@ -45,6 +45,10 @@ function Invoke-HomeAction([string]$id) {
 
 function Select-JitBackend([string]$Backend) {
     $combo = Wait-LauncherElement 'JitBackend' -ById
+    $combo.SetFocus()
+    if ($combo.Current.IsOffscreen) {
+        $combo.GetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+    }
     $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     $item = Wait-LauncherElement "Jit_$Backend" -ById
     $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -77,16 +81,16 @@ function Test-ApplicationWindow([string]$Backend = 'unicorn') {
         $condition = [Windows.Automation.PropertyCondition]::new($class, 'iUWP.Desktop')
         $scope = [Windows.Automation.TreeScope]::Descendants
         if (!$frame.FindFirst($scope, $condition)) { throw 'Missing guest renderer' }
+        # The first guest frame returns focus to its renderer. Opening a menu
+        # before that transition races its dismissal.
+        do {
+            Start-Sleep -Milliseconds 250
+            $app.Refresh()
+        } until ($app.HasExited -or ($app.MainWindowTitle -and $app.MainWindowTitle -ne 'iOS') -or (Get-Date) -gt $deadline)
+        if ($app.HasExited -or $renderer.HasExited -or !$app.MainWindowTitle -or $app.MainWindowTitle -eq 'iOS') {
+            throw "Failed to initialize $Backend guest"
+        }
         if ($Backend -ne 'unicorn') {
-            # The shared WinUI flyout is exercised once. Check that each optional
-            # runtime stays attached through initialization and a normal close.
-            do {
-                Start-Sleep -Milliseconds 250
-                $app.Refresh()
-            } until ($app.HasExited -or $app.MainWindowTitle -ne 'iOS' -or (Get-Date) -gt $deadline)
-            if ($app.HasExited -or $renderer.HasExited -or $app.MainWindowTitle -eq 'iOS') {
-                throw "Failed to initialize $Backend guest"
-            }
             Write-Output "JIT runtime OK ($expected, $($app.MainWindowTitle))"
             return
         }
