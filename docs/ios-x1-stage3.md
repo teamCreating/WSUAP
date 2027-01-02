@@ -230,7 +230,7 @@ foreach ($mode in "defaults","stage3") {
 & $python -B -m unittest discover -s $tools
 $zig = "iNT/.venv/Lib/site-packages/ziglang/zig.exe"
 & $zig cc -target x86_64-windows-gnu -O2 "-I$new/include" "$tools/bench-stage3.c" `
-    "$new/unicorn.a" -lcrypt32 -o "$output/loops.exe"
+    "$new/unicorn.a" -lcrypt32 -lbcrypt -o "$output/loops.exe"
 & "$output/loops.exe" > "$output/loops.csv"
 ```
 

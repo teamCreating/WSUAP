@@ -24,6 +24,24 @@ def run(exe, folder, key, **expected):
     return stats
 
 
+def check_expansion(exe, root):
+    for name in ("many", "edges", "collision"):
+        (root / name).mkdir()
+    # An existing warm pack can learn a second, much larger working set.
+    d = root / "many"
+    run(exe, d, "p9-few", prepared=0, added=256, saved=1)
+    run(exe, d, "p9-many", prepared=256, replayed=256, added=1280, saved=1)
+    run(exe, d, "p9-many", prepared=1536, replayed=1536, added=0, saved=0)
+    d = root / "edges"
+    run(exe, d, "p9-edges", added=8, saved=1)
+    for name in ("edges", "edges-poll", "edges-alt", "edges"):
+        run(exe, d, "p9-" + name, prepared=8, replayed=2 if name == "edges-alt" else 8,
+            saved=0, added=0)
+    d = root / "collision"
+    run(exe, d, "p9-collision", added=2, saved=1)
+    run(exe, d, "p9-collision", prepared=2, replayed=2, saved=0)
+
+
 def check(exe, root):
     # The dispatch fixture contains one X1 leaf and one integer body.
     run(exe, root, "pack", loaded=0, hits=0, added=2, saved=1)
@@ -34,6 +52,12 @@ def check(exe, root):
     saved = path.read_bytes()
     damaged = bytearray(saved)
     damaged[len(damaged)//2] ^= 1
+    # Damage the protected key, nonce, tag and ciphertext independently.
+    for pos in (4, 16, 32, len(saved) - 1):
+        altered = bytearray(saved)
+        altered[pos] ^= 1
+        path.write_bytes(altered)
+        run(exe, root, "pack", loaded=0, rejected=1, saved=1, replayed=0)
     for raw in (damaged, saved[:17], bytes(1024 * 1024)):
         path.write_bytes(raw)
         run(exe, root, "pack", loaded=0, rejected=1, saved=1)
@@ -54,6 +78,7 @@ def check(exe, root):
             if not any(s["saved"] for s in results):
                 raise ValueError("No snapshot publisher")
             run(exe, d, "body", prepared=1, replayed=1, saved=0)
+    check_expansion(exe, root)
     if list(root.rglob("*.tmp")):
         raise ValueError("Leaked temporary snapshot")
 
@@ -64,4 +89,4 @@ if __name__ == "__main__":
     args = cli.parse_args()
     with tempfile.TemporaryDirectory() as folder:
         check(args.exe, Path(folder))
-    print("X1 startup reuse, changed instructions, damage and concurrent publication passed")
+    print("X1 startup growth, collisions, both branch edges, code changes, damage and publication passed")

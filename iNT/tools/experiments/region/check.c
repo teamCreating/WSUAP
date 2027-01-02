@@ -318,6 +318,7 @@ static void dispatch(unsigned kind, unsigned seed, unsigned klass, bool invalida
 #include "check-stage2.inc"
 #include "check-stage3.inc"
 #include "check-roadmap3.inc"
+#include "check-p9.inc"
 
 int main(int argc, char **argv) {
     const char *settings[] = {"IUWP_X1_STAGE2", "IUWP_X1_HOT", "IUWP_X1_ARC", "IUWP_X1_PIC",
@@ -328,6 +329,10 @@ int main(int argc, char **argv) {
                               "IUWP_X1_PREWARM", "IUWP_X1_PACK_REPORT"};
     for (unsigned i = 0; i < sizeof settings / sizeof *settings; ++i)
         REQUIRE(!_putenv_s(settings[i], ""));
+    if (argc == 2 && !strncmp(argv[1], "p9-", 3)) {
+        check_p9(argv[1] + 3);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "roadmap3")) {
         check_roadmap3();
         return 0;

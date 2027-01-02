@@ -121,6 +121,26 @@ one line of startup counters at shutdown. Do not share cache files.
 [roadmap3_report.py](roadmap3_report.py) reconstructs the summary.
 [bench-roadmap3.c](bench-roadmap3.c) checks short loops separately.
 
+*** Update File: iNT/tools/experiments/region/Expanded P9 startup cache
+
+The [P9 follow-up](../../../../docs/ios-x1-p9.md) compares two generations
+of prewarming with P7 and P8 disabled. Set `IUWP_X1_PREWARM=1` and
+`IUWP_REGION_CACHE` for the experimental host. The cache accepts
+straight-line integer prefixes ending in B/BL and eligible pairs of
+direct exits for B.cond, CBZ/CBNZ or TBZ/TBNZ. A compiler or CPU feature
+change selects a different snapshot. The first launch trains it locally.
+Use `IUWP_PROFILE_PHASES=1` in a separate diagnostic run to see cumulative
+translation, replay and conditional replay counts at each phase marker.
+Use `IUWP_X1_PACK_REPORT=1` for the process totals. `prepared` counts
+imported bodies, `replayed` counts actual reuse and `added` counts
+records selected for publication. Link standalone X1 tools with both
+`-lcrypt32` and `-lbcrypt`.
+
+[p9_runs.py](p9_runs.py) freezes separate snapshots for the two compilers.
+[p9_report.py](p9_report.py) audits the paired runs and optional repeats.
+[p9_profile.py](p9_profile.py) measures startup coverage and pack setup
+independently of the timing study.
+
 ## Earlier x64 follow-up on P2, P4 and P5
 
 The [earlier SwiftUI comparison](../../../../docs/ios-x1-stage3.md) includes the

@@ -274,6 +274,11 @@ void iuwp_x1_flow(uc_engine *uc, uint64_t *out)
  * same bridge as the guest clock, independently of the host counters. */
 void iuwp_x1_marker(uc_engine *uc)
 {
+    X1Context *ctx = &uc->tcg_ctx->lookup;
+    if (ctx->warm)
+        fprintf(stderr, "iNTX1Coverage translations=%" PRIu64 " replayed=%" PRIu64
+                " conditional=%" PRIu64 "\n", ctx->translations, ctx->replayed,
+                ctx->conditional);
     if (!uc->x1_profile) return;
     uint64_t f[X1_METRICS_COUNT];
     iuwp_x1_flow(uc, f);
@@ -295,11 +300,10 @@ void iuwp_x1_prewarm(uc_engine *uc)
 {
     TCGContext *s = uc->tcg_ctx;
     if (s && !s->lookup.pack) {
-        extern void x1_prepare_bodies(TCGContext *);
-        s->lookup.pack = x1_pack_open();
-        if (s->lookup.pack && !uc->x1_profile && !uc->x1_trace && !uc->x1_hot &&
-            !uc->x1_carry && !s->native_in && !s->native_out)
-            x1_prepare_bodies(s);
+        extern unsigned x1_isa(void);
+        s->lookup.pack = x1_pack_open(x1_isa());
+        s->lookup.warm = s->lookup.pack && !uc->x1_profile && !uc->x1_trace &&
+                         !uc->x1_hot && !uc->x1_carry && !s->native_in && !s->native_out;
     }
 }
 
@@ -307,9 +311,8 @@ void iuwp_region_report(uc_engine *uc)
 {
     if (uc->tcg_ctx && uc->tcg_ctx->lookup.pack) {
         X1Context *ctx = &uc->tcg_ctx->lookup;
-        x1_pack_close(ctx->pack, ctx->prepared, ctx->warm_stats[1]);
-        free(ctx->warm);
-        ctx->warm = NULL;
+        x1_pack_close(ctx->pack, ctx->replayed);
+        ctx->warm = false;
         ctx->pack = NULL;
     }
     if (!uc->tcg_ctx || !uc->tcg_ctx->lookup.profile || uc->x1_profile) return;

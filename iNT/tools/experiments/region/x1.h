@@ -7,7 +7,7 @@
 /* The inline code contains only relative branches and CPU field offsets.
  * Page addresses, PAC keys, process pointers and TCG link sites stay local. */
 enum { X1_CAPACITY = 512, X1_WORDS = 9 };
-enum X1Kind { X1_LOOKUP, X1_COMPARE_EXCHANGE, X1_FIELD, X1_ARC, X1_ARC_LINK, X1_BODY };
+enum X1Kind { X1_LOOKUP, X1_COMPARE_EXCHANGE, X1_FIELD, X1_ARC, X1_ARC_LINK };
 typedef struct {
     uint32_t words[X1_WORDS]; /* head, tail, optional dispatch */
     uint32_t profile, flags, regs, nf, zf, cf, vf, stop, budget;
@@ -45,12 +45,20 @@ typedef struct {
 } X1Targets;
 
 typedef struct X1Pack X1Pack;
+/* Compact, 8-byte-aligned record. The guest words are followed by one
+ * end offset per instruction and then the position-independent prefix. */
+typedef struct {
+    uint64_t pc, cs_base;
+    uint32_t flags, cflags;
+    uint8_t count, length, input, output, jcc, reserved[3];
+    uint32_t words[];
+} X1Body;
+
 typedef struct {
     uint64_t counts[X1_COUNT];
     X1Pack *pack;
-    struct IuwpNativeSection *warm;
-    uint64_t warm_stats[2];
-    unsigned prepared;
+    uint64_t translations, replayed, conditional;
+    bool warm;
     struct TranslationBlock *emitting;
     void *dispatch;
     unsigned conditional_input;
@@ -70,11 +78,12 @@ static inline X1Hot *x1_hot_slot(X1Context *ctx, uint64_t pc)
 }
 
 /* The reader accepts only a complete local record with an identical key. */
-X1Pack *x1_pack_open(void);
+X1Pack *x1_pack_open(unsigned);
 const X1Block *x1_pack_find(X1Pack *, const X1Key *);
 void x1_pack_add(X1Pack *, const X1Block *);
-const X1Block *x1_pack_at(X1Pack *, unsigned);
-void x1_pack_close(X1Pack *, unsigned, uint64_t);
+const X1Body *x1_body_find(X1Pack *, uint64_t);
+void x1_body_add(X1Pack *, const X1Body *, const uint32_t *, const uint8_t *, const uint8_t *);
+void x1_pack_close(X1Pack *, uint64_t);
 unsigned x1_read(const X1Key *, uint8_t *, uint64_t *);
 void x1_write(const X1Key *, const uint8_t *, unsigned, uint64_t *);
 #endif

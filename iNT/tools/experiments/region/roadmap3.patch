@@ -179,3 +179,13 @@
              iuwp_move_q(s, OPC_MOVDQU_VxWx, TCG_AREG0, -1, off);
              iuwp_move_q(s, OPC_MOVDQU_WxVx, TCG_REG_L1, addr, i * 16);
          } else {
+@@ -2590,7 +2603,8 @@
+         iuwp_emit_indirect(s, a0, (TranslationBlock *)a1);
+         break;
+     case INDEX_op_goto_tb:
+-        s->native_end = tcg_current_code_size(s);
++        /* For P9 the prefix ends at the first of the two exits. */
++        if (!s->lookup.warm || !s->native_end) s->native_end = tcg_current_code_size(s);
+         if (s->tb_jmp_insn_offset) {
+             if (a0 == 1 && s->iuwp_cond_offset &&
+                 s->iuwp_cond_label->has_value &&

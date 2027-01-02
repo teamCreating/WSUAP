@@ -158,7 +158,7 @@ $common = @('--region', $region, '--sysroot', $sysroot, '--inputs', $inputs)
 & $py -B "$p/phase_report.py" "$dir/matrix" --markers-only --x1-matrix --output "$dir/matrix.csv"
 & $py -B "$p/stage1_report.py" "$dir/profile" @common --output "$dir/analysis"
 & $py -B "$p/stage1_report.py" "$dir/control" @common --defaults --output "$dir/analysis"
-& iNT/.venv/Lib/site-packages/ziglang/zig.exe cc -target x86_64-windows-gnu -O2 "-I$dir/host/include" "$p/bench-stage1.c" "$dir/host/unicorn.a" -lcrypt32 -o "$dir/loops.exe"
+& iNT/.venv/Lib/site-packages/ziglang/zig.exe cc -target x86_64-windows-gnu -O2 "-I$dir/host/include" "$p/bench-stage1.c" "$dir/host/unicorn.a" -lcrypt32 -lbcrypt -o "$dir/loops.exe"
 & "$dir/loops.exe" > "$dir/loops.csv"
 ```
 

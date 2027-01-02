@@ -1,5 +1,7 @@
 # X1 roadmap phase three on SwiftUI release IPAs
 
+The [expanded P9 study](ios-x1-p9.md) follows this snapshot of the original 512-body cache. Use commit `95b3f03` to reproduce the engine measured here.
+
 Keep P7, P8 and P9 opt-in. In paired launches, the prewarmed build took 0.61% longer in Calculator and 0.17% longer in FileManager overall. Neither change was conclusive. Repeated interactions trended faster but the improvement was sensitive to the launch group. The clearest gains came from isolated 16-byte and 64-byte copies. Cache preparation alone added about 20 ms per SwiftUI launch.
 
 [Single comparison table](ios-x1-roadmap3-table.csv) · [Raw engine runs](ios-x1-roadmap3-runs.csv) · [All paired estimates](ios-x1-roadmap3-summary.csv) · [Switch runs](ios-x1-roadmap3-isolate-runs.csv) · [Switch estimates](ios-x1-roadmap3-isolate.csv)
@@ -268,7 +270,7 @@ $base = @("--original", "iNT/build/x1-stage3/iuwp.exe", "--candidate", "$new/iuw
 & $python -B -m unittest discover -s $tools
 $zig = "iNT/.venv/Lib/site-packages/ziglang/zig.exe"
 & $zig cc -target x86_64-windows-gnu -O2 "-I$new/include" "$tools/bench-roadmap3.c" `
-    "$new/unicorn.a" -lcrypt32 -o "$output/loops.exe"
+    "$new/unicorn.a" -lcrypt32 -lbcrypt -o "$output/loops.exe"
 & "$output/loops.exe" > "$output/loops.csv"
 & $python -B "$tools/bench_prewarm.py" "$output/loops.exe" "$output/compare" "$output/setup.csv"
 & $python -B "$tools/stage1_report.py" "$output/diagnostics" --region "$new/iuwp.exe" `

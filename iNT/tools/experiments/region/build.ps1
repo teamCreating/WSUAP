@@ -16,7 +16,7 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 $archive = Join-Path $out 'unicorn.a'
 & "$root/tools/build-unicorn.ps1" -Output $archive -LookupRegion -ForwardRegisters
 & $zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra "-I$out/include" `
-    "$PSScriptRoot/check.c" $archive -lcrypt32 -o "$out/check.exe"
+    "$PSScriptRoot/check.c" $archive -lcrypt32 -lbcrypt -o "$out/check.exe"
 if ($LASTEXITCODE) { throw 'Cannot build the region tests.' }
 $oldStats = $env:IUWP_REGION_STATS
 $oldCache = $env:IUWP_REGION_CACHE

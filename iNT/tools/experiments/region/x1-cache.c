@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <wincrypt.h>
 #include <dpapi.h>
+#include <bcrypt.h>
 #include <stdio.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -83,28 +84,22 @@ static bool x1_publish(const wchar_t *tmp, const wchar_t *name)
     }
 }
 
-static bool x1_save(const wchar_t *name, void *data, DWORD size, DWORD limit)
+static bool x1_write_file(const wchar_t *name, const BYTE *bytes, DWORD size)
 {
     wchar_t tmp[X1_PATH];
     bool saved = false;
-    DATA_BLOB plain = { size, data }, sealed = {0};
-    if (!CryptProtectData(&plain, L"iNT X1", NULL, NULL, NULL,
-                          CRYPTPROTECT_UI_FORBIDDEN, &sealed)) return false;
-    if (sealed.cbData <= limit &&
-        swprintf(tmp, X1_PATH, L"%ls.%lu.%lu.tmp", name, GetCurrentProcessId(),
+    if (swprintf(tmp, X1_PATH, L"%ls.%lu.%lu.tmp", name, GetCurrentProcessId(),
                  GetCurrentThreadId()) > 0) {
         HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_NEW,
                                FILE_ATTRIBUTE_NORMAL, NULL);
         if (h != INVALID_HANDLE_VALUE) {
             DWORD n;
-            bool ok = WriteFile(h, sealed.pbData, sealed.cbData, &n, NULL) &&
-                      n == sealed.cbData && FlushFileBuffers(h);
+            bool ok = WriteFile(h, bytes, size, &n, NULL) && n == size && FlushFileBuffers(h);
             CloseHandle(h);
             saved = ok && x1_publish(tmp, name);
             if (!saved) DeleteFileW(tmp);
         }
     }
-    LocalFree(sealed.pbData);
     return saved;
 }
 
@@ -114,30 +109,97 @@ void x1_write(const X1Key *key, const uint8_t *bytes, unsigned length, uint64_t 
     if (!length || length > X1_CAPACITY || !x1_path(key, name)) return;
     X1Record rec = { .version = X1_VERSION, .block = { .key = *key, .length = length } };
     memcpy(rec.block.bytes, bytes, length);
-    if (x1_save(name, &rec, sizeof rec, X1_LIMIT)) counts[X1_SAVED]++;
+    DATA_BLOB plain = { sizeof rec, (BYTE *)&rec }, sealed = {0};
+    if (CryptProtectData(&plain, L"iNT X1", NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN,
+                         &sealed)) {
+        if (sealed.cbData <= X1_LIMIT && x1_write_file(name, sealed.pbData, sealed.cbData))
+            counts[X1_SAVED]++;
+        LocalFree(sealed.pbData);
+    }
 }
 
-/* Startup snapshot of relocatable X1 leaves. The directory is supplied
- * by the host. No process pointers, guest RAM or patched edges persist.
- * The in-memory index is reconstructed only after validating the pack. */
-enum { X1_PACK_MAX = 1024, X1_SLOTS = 2 * X1_PACK_MAX };
+/* Per-application snapshot. Keep the small region leaves independent of
+ * the variable-length integer stream. Offsets and all probes are local. */
+enum {
+    X1_LEAVES = 1024, X1_BODY_BITS = 18, X1_BODIES = 1u << X1_BODY_BITS,
+    X1_STREAM = 20u << 20,
+    X1_KEY_SIZE = 32, X1_MAX_WRAPPED = 4096
+};
 typedef struct {
     char version[sizeof(X1_VERSION)];
-    uint32_t count;
-    X1Block blocks[X1_PACK_MAX];
+    uint32_t isa, leaves, bodies, bytes;
 } X1Image;
-enum { X1_PACK_LIMIT = sizeof(X1Image) + X1_LIMIT };
+typedef struct {
+    DWORD wrapped;
+    BYTE nonce[12], tag[16];
+} X1Envelope;
+enum {
+    X1_PLAIN_MAX = sizeof(X1Image) + X1_LEAVES * sizeof(X1Block) + X1_STREAM,
+    X1_PACK_LIMIT = sizeof(X1Envelope) + X1_MAX_WRAPPED + X1_PLAIN_MAX
+};
 
 struct X1Pack {
     wchar_t name[X1_PATH];
-    uint16_t slots[X1_SLOTS];
-    unsigned loaded, hits, reused, rejected;
-    X1Image image;
+    unsigned loaded, prepared, hits, reused, rejected, imported_bytes;
+    X1Image header;
+    uint16_t slots[2 * X1_LEAVES];
+    uint32_t offsets[2 * X1_BODIES];
+    X1Block leaves[X1_LEAVES];
+    _Alignas(8) uint8_t stream[X1_STREAM];
 };
 
-static unsigned x1_image_size(unsigned count)
+/* Use CNG's authenticated cipher for the bulk data. DPAPI only has to
+ * seal a fresh, single-use key for the current Windows account. */
+static bool x1_cipher(bool encrypt, BYTE *secret, X1Envelope *e, BYTE *data, DWORD size)
 {
-    return offsetof(X1Image, blocks) + count * sizeof(X1Block);
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_KEY_HANDLE key = NULL;
+    BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
+    BCRYPT_INIT_AUTH_MODE_INFO(info);
+    info.pbNonce = e->nonce;
+    info.cbNonce = sizeof e->nonce;
+    info.pbTag = e->tag;
+    info.cbTag = sizeof e->tag;
+    ULONG done = 0;
+    bool ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM, NULL, 0) >= 0 &&
+        BCryptSetProperty(alg, BCRYPT_CHAINING_MODE, (BYTE *)BCRYPT_CHAIN_MODE_GCM,
+                          sizeof(BCRYPT_CHAIN_MODE_GCM), 0) >= 0 &&
+        BCryptGenerateSymmetricKey(alg, &key, NULL, 0, secret, X1_KEY_SIZE, 0) >= 0 &&
+        (encrypt ? BCryptEncrypt : BCryptDecrypt)(key, data, size, &info, NULL, 0,
+                                                  data, size, &done, 0) >= 0 && done == size;
+    if (key) BCryptDestroyKey(key);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    return ok;
+}
+
+static bool x1_store_pack(X1Pack *p)
+{
+    BYTE secret[X1_KEY_SIZE];
+    DATA_BLOB plain = { sizeof secret, secret }, sealed = {0};
+    bool saved = false;
+    if (BCryptGenRandom(NULL, secret, sizeof secret, BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0 &&
+        CryptProtectData(&plain, L"iNT X1 snapshot", NULL, NULL, NULL,
+                         CRYPTPROTECT_UI_FORBIDDEN, &sealed) &&
+        sealed.cbData && sealed.cbData <= X1_MAX_WRAPPED) {
+        unsigned leaves = p->header.leaves * sizeof(X1Block);
+        DWORD size = sizeof(X1Image) + leaves + p->header.bytes;
+        DWORD total = sizeof(X1Envelope) + sealed.cbData + size;
+        X1Envelope *e = malloc(total);
+        if (e && BCryptGenRandom(NULL, e->nonce, sizeof e->nonce, BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0) {
+            e->wrapped = sealed.cbData;
+            BYTE *wrapped = (BYTE *)(e + 1), *data = wrapped + e->wrapped;
+            memcpy(wrapped, sealed.pbData, e->wrapped);
+            memcpy(data, &p->header, sizeof(X1Image));
+            memcpy(data + sizeof(X1Image), p->leaves, leaves);
+            memcpy(data + sizeof(X1Image) + leaves, p->stream, p->header.bytes);
+            saved = x1_cipher(true, secret, e, data, size) &&
+                    x1_write_file(p->name, (BYTE *)e, total);
+        }
+        free(e);
+    }
+    SecureZeroMemory(secret, sizeof secret);
+    LocalFree(sealed.pbData);
+    return saved;
 }
 
 static unsigned x1_slot(const X1Pack *p, const X1Key *key)
@@ -145,64 +207,142 @@ static unsigned x1_slot(const X1Pack *p, const X1Key *key)
     const unsigned char *bytes = (const unsigned char *)key;
     uint32_t hash = 2166136261u;
     for (size_t i = 0; i < sizeof(*key); ++i) hash = (hash ^ bytes[i]) * 16777619u;
-    unsigned pos = (hash ^ (hash >> 16)) & (X1_SLOTS - 1);
+    unsigned pos = (hash ^ (hash >> 16)) & (2 * X1_LEAVES - 1);
     while (p->slots[pos] &&
-           memcmp(&p->image.blocks[p->slots[pos] - 1].key, key, sizeof(*key)))
-        pos = (pos + 1) & (X1_SLOTS - 1);
+           memcmp(&p->leaves[p->slots[pos] - 1].key, key, sizeof(*key)))
+        pos = (pos + 1) & (2 * X1_LEAVES - 1);
     return pos;
 }
 
-static bool x1_import(X1Pack *p, const DATA_BLOB *plain)
+static unsigned x1_size(const X1Body *b)
 {
-    if (plain->cbData < x1_image_size(1) || plain->cbData > sizeof(X1Image)) return false;
-    memcpy(&p->image, plain->pbData, plain->cbData);
-    unsigned n = p->image.count;
-    if (memcmp(p->image.version, X1_VERSION, sizeof(X1_VERSION)) ||
-        !n || n > X1_PACK_MAX || plain->cbData != x1_image_size(n)) return false;
-    for (unsigned i = 0; i < n; ++i) {
-        const X1Block *b = &p->image.blocks[i];
-        if (!b->length || b->length > X1_CAPACITY || b->key.kind > X1_BODY)
+    return (sizeof(*b) + 5 * b->count + b->length + 7) & ~7u;
+}
+
+/* At most half full. A collision never displaces an earlier PC. Full
+ * mode and instruction matching still runs on every positive probe. */
+static uint32_t *x1_offset(X1Pack *p, uint64_t pc)
+{
+    unsigned i = ((pc >> 2) * UINT64_C(0x9e3779b97f4a7c15)) >> (64 - X1_BODY_BITS - 1);
+    while (p->offsets[i]) {
+        const X1Body *b = (const X1Body *)(p->stream + p->offsets[i] - 1);
+        if (b->pc == pc) break;
+        i = (i + 1) & (2 * X1_BODIES - 1);
+    }
+    return p->offsets + i;
+}
+
+const X1Body *x1_body_find(X1Pack *p, uint64_t pc)
+{
+    if (!p->prepared) return NULL;
+    uint32_t off = *x1_offset(p, pc);
+    return off && off <= p->imported_bytes ? (const X1Body *)(p->stream + off - 1) : NULL;
+}
+
+void x1_body_add(X1Pack *p, const X1Body *b, const uint32_t *words,
+                 const uint8_t *ends, const uint8_t *code)
+{
+    unsigned size = x1_size(b);
+    if (p->header.bodies == X1_BODIES || size > X1_STREAM - p->header.bytes) return;
+    uint32_t *index = x1_offset(p, b->pc);
+    if (*index) return;
+    X1Body *out = (X1Body *)(p->stream + p->header.bytes);
+    *out = *b;
+    memcpy(out->words, words, 4 * b->count);
+    BYTE *tail = (BYTE *)(out->words + b->count);
+    memcpy(tail, ends, b->count);
+    memcpy(tail + b->count, code, b->length);
+    *index = p->header.bytes + 1;
+    p->header.bytes += size;
+    ++p->header.bodies;
+}
+
+static bool x1_import(X1Pack *p, const BYTE *data, DWORD size)
+{
+    X1Image h;
+    if (size < sizeof h || size > X1_PLAIN_MAX) return false;
+    memcpy(&h, data, sizeof h);
+    if (memcmp(h.version, X1_VERSION, sizeof h.version) || h.isa != p->header.isa ||
+        h.leaves > X1_LEAVES || h.bodies > X1_BODIES || h.bytes > X1_STREAM ||
+        !(h.leaves + h.bodies) || size != sizeof h + h.leaves * sizeof(X1Block) + h.bytes)
+        return false;
+    data += sizeof h;
+    memcpy(p->leaves, data, h.leaves * sizeof(X1Block));
+    for (unsigned i = 0; i < h.leaves; ++i) {
+        const X1Block *b = &p->leaves[i];
+        if (!b->length || b->length > X1_CAPACITY || b->key.kind > X1_ARC_LINK)
             return false;
         unsigned slot = x1_slot(p, &b->key);
         if (p->slots[slot]) return false;
         p->slots[slot] = i + 1;
     }
-    p->loaded = n;
+    memcpy(p->stream, data + h.leaves * sizeof(X1Block), h.bytes);
+    unsigned off = 0;
+    for (unsigned i = 0; i < h.bodies; ++i) {
+        if (h.bytes - off < sizeof(X1Body)) return false;
+        const X1Body *b = (const X1Body *)(p->stream + off);
+        if (!b->count || b->count > 16 || !b->length || x1_size(b) > h.bytes - off ||
+            b->input > 31 || b->output > 31 || (b->pc & 3) ||
+            (b->jcc && (b->jcc & 0xf0) != 0x80)) return false;
+        const BYTE *ends = (const BYTE *)(b->words + b->count);
+        for (unsigned j = 0; j < b->count; ++j)
+            if (ends[j] > b->length || (j && ends[j] < ends[j - 1])) return false;
+        uint32_t *index = x1_offset(p, b->pc);
+        if (*index) return false;
+        *index = off + 1;
+        off += x1_size(b);
+    }
+    if (off != h.bytes) return false;
+    p->header = h;
+    p->loaded = h.leaves;
+    p->prepared = h.bodies;
+    p->imported_bytes = h.bytes;
     return true;
 }
 
-X1Pack *x1_pack_open(void)
+static bool x1_unseal(X1Pack *p, X1Envelope *e, DWORD size)
+{
+    if (size <= sizeof *e || !e->wrapped || e->wrapped > X1_MAX_WRAPPED ||
+        size <= sizeof *e + e->wrapped) return false;
+    DATA_BLOB sealed = { e->wrapped, (BYTE *)(e + 1) }, key = {0};
+    if (!CryptUnprotectData(&sealed, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN,
+                            &key)) return false;
+    BYTE *data = sealed.pbData + e->wrapped;
+    size -= sizeof *e + e->wrapped;
+    bool ok = key.cbData == X1_KEY_SIZE && x1_cipher(false, key.pbData, e, data, size);
+    SecureZeroMemory(key.pbData, key.cbData);
+    LocalFree(key.pbData);
+    return ok && x1_import(p, data, size);
+}
+
+X1Pack *x1_pack_open(unsigned isa)
 {
     const wchar_t *dir = _wgetenv(L"IUWP_REGION_CACHE");
     if (!dir || !*dir || wcslen(dir) > X1_PATH - 100) return NULL;
     X1Pack *p = calloc(1, sizeof(*p));
     if (!p) return NULL;
-    if (swprintf(p->name, X1_PATH, L"%ls\\x1-%.16hs.pack", dir, X1_VERSION) <= 0) {
+    if (swprintf(p->name, X1_PATH, L"%ls\\x1-%.16hs-%x.pack", dir, X1_VERSION, isa) <= 0) {
         free(p);
         return NULL;
     }
-    memcpy(p->image.version, X1_VERSION, sizeof(X1_VERSION));
+    memcpy(p->header.version, X1_VERSION, sizeof(X1_VERSION));
+    p->header.isa = isa;
     HANDLE h = CreateFileW(p->name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) return p;
     LARGE_INTEGER size;
-    BYTE *raw = NULL;
+    X1Envelope *raw = NULL;
     DWORD n = 0;
     bool ok = GetFileType(h) == FILE_TYPE_DISK && GetFileSizeEx(h, &size) &&
               size.QuadPart > 0 && size.QuadPart <= X1_PACK_LIMIT &&
               (raw = malloc((size_t)size.QuadPart)) &&
               ReadFile(h, raw, (DWORD)size.QuadPart, &n, NULL) && n == size.QuadPart;
     CloseHandle(h);
-    DATA_BLOB sealed = { n, raw }, plain = {0};
-    if (!ok || !CryptUnprotectData(&sealed, NULL, NULL, NULL, NULL,
-                                   CRYPTPROTECT_UI_FORBIDDEN, &plain) ||
-        !x1_import(p, &plain)) {
+    if (!ok || !x1_unseal(p, raw, n)) {
         memset(p->slots, 0, sizeof p->slots);
-        memset(&p->image, 0, sizeof p->image);
-        memcpy(p->image.version, X1_VERSION, sizeof(X1_VERSION));
+        memset(p->offsets, 0, sizeof p->offsets);
         p->rejected = 1;
     }
-    LocalFree(plain.pbData);
     free(raw);
     return p;
 }
@@ -213,35 +353,37 @@ const X1Block *x1_pack_find(X1Pack *p, const X1Key *key)
     if (!i) return NULL;
     if (i <= p->loaded) ++p->hits;
     else ++p->reused;
-    return &p->image.blocks[i - 1];
+    return &p->leaves[i - 1];
 }
 
 void x1_pack_add(X1Pack *p, const X1Block *b)
 {
-    if (p->image.count == X1_PACK_MAX || !b->length || b->length > X1_CAPACITY) return;
+    if (p->header.leaves == X1_LEAVES || !b->length || b->length > X1_CAPACITY) return;
     unsigned slot = x1_slot(p, &b->key);
     if (p->slots[slot]) return;
-    X1Block *out = &p->image.blocks[p->image.count];
+    X1Block *out = &p->leaves[p->header.leaves];
     out->key = b->key;
     out->length = b->length;
     memcpy(out->bytes, b->bytes, b->length);
-    p->slots[slot] = ++p->image.count;
+    p->slots[slot] = ++p->header.leaves;
 }
 
-const X1Block *x1_pack_at(X1Pack *p, unsigned i)
+void x1_pack_close(X1Pack *p, uint64_t replayed)
 {
-    return i < p->loaded ? &p->image.blocks[i] : NULL;
-}
-
-void x1_pack_close(X1Pack *p, unsigned prepared, uint64_t replayed)
-{
-    unsigned added = p->image.count - p->loaded;
-    unsigned saved = added && x1_save(p->name, &p->image,
-                                     x1_image_size(p->image.count), X1_PACK_LIMIT);
+    /* Avoid re-sealing megabytes for small per-launch variations. A new
+     * leaf, first training run or at least 1% body growth merits a write. */
+    if (p->header.leaves == p->loaded && p->prepared &&
+        (p->header.bodies - p->prepared) * 100 < p->prepared) {
+        p->header.bodies = p->prepared;
+        p->header.bytes = p->imported_bytes;
+    }
+    unsigned loaded = p->loaded + p->prepared;
+    unsigned added = p->header.leaves + p->header.bodies - loaded;
+    unsigned saved = added && x1_store_pack(p);
     const char *report = getenv("IUWP_X1_PACK_REPORT");
     if (report && !strcmp(report, "1"))
         fprintf(stderr, "iNTX1Pack loaded=%u hits=%u reused=%u added=%u saved=%u rejected=%u prepared=%u replayed=%llu\n",
-                p->loaded, p->hits, p->reused, added, saved, p->rejected,
-                prepared, (unsigned long long)replayed);
+                loaded, p->hits, p->reused, added, saved, p->rejected,
+                p->prepared, (unsigned long long)replayed);
     free(p);
 }

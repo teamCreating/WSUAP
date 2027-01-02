@@ -50,7 +50,8 @@ def pack_stats(text, key):
     if len(rows) != int(cold or warm):
         raise ValueError("Unexpected number of startup cache reports")
     v = dict(zip(FIELDS, map(int, rows[0]) if rows else [0]*len(FIELDS), strict=True))
-    if (v["rejected"] or v["loaded"] + v["added"] > 1024 or v["prepared"] > v["loaded"]
+    if (v["rejected"] or v["loaded"] + v["added"] > 1024 + 262144
+            or v["prepared"] > min(v["loaded"], 262144)
             or v["saved"] != bool(v["added"])
             or (cold and (v["loaded"] or v["hits"] or v["replayed"] or not v["added"]))
             or (warm and (not v["hits"] or not v["prepared"] or not v["replayed"]))):
@@ -88,6 +89,9 @@ class RoadTiming(CycleTiming):
                 raise RuntimeError("Launcher pipes did not close")
         return stdout[0], b"".join(lines)
 
+    def snapshot(self, bundle, key):
+        return self.snapshots[bundle]
+
     def __call__(self, cmd, *, env, **kwargs):
         bundle, key = next(self.launches)
         if cmd[-1] != bundle:
@@ -98,7 +102,7 @@ class RoadTiming(CycleTiming):
             root = Path(cmd[cmd.index("--library") + 1]).parent / "pack"
             root.mkdir()
             if key != "C":
-                source = self.snapshots[bundle]
+                source = self.snapshot(bundle, key)
                 shutil.copyfile(source, root / source.name)
             env["IUWP_REGION_CACHE"] = str(root)
         result = super().__call__(cmd, env=env, **kwargs)
