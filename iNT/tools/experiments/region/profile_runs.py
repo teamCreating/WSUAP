@@ -44,12 +44,13 @@ def verify_inputs(inputs, cases):
                 raise ValueError(f"Unexpected archive digest for {case['name']}")
 
 
-def record(args, case, host, target, settings=None):
+def record(args, case, host, target, settings=None, run=subprocess.run):
     env = os.environ.copy()
     for key in ("IUWP_PROFILE_FRAMES", "IUWP_PROFILE_TRANSLATION", "IUWP_PROFILE_DISPATCH",
                 "IUWP_PROFILE_GUEST", "IUWP_REGION_CACHE", "IUWP_REGION_STATS",
                 "IUWP_X1_PROFILE", "IUWP_X1_FASTMEM", "IUWP_X1_REGISTERS",
-                "IUWP_X1_WINDOW_FIRST"):
+                "IUWP_X1_WINDOW_FIRST", "IUWP_X1_STAGE2", "IUWP_X1_HOT",
+                "IUWP_X1_ARC", "IUWP_X1_PIC", "IUWP_X1_METADATA"):
         env.pop(key, None)
     if args.markers_only:
         env.pop("IUWP_PROFILE_PHASES", None)
@@ -73,7 +74,7 @@ def record(args, case, host, target, settings=None):
         for tap in taps:
             cmd += ["--tap", tap]
         start = perf_counter_ns()
-        result = subprocess.run([*cmd, case["bundle"]], env=env, capture_output=True, timeout=150)
+        result = run([*cmd, case["bundle"]], env=env, capture_output=True, timeout=150)
         elapsed = perf_counter_ns() - start
         target.write_bytes(result.stderr)
         if result.returncode or result.stdout != case["stdout"].encode():

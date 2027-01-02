@@ -41,7 +41,9 @@ def run(args, host, key):
             cmd += ["--tap", xy]
         env = os.environ.copy()
         for setting in ("IUWP_REGION_STATS", "IUWP_REGION_CACHE", "IUWP_X1_PROFILE",
-                        "IUWP_X1_FASTMEM", "IUWP_X1_WINDOW_FIRST", "IUWP_X1_REGISTERS"):
+                        "IUWP_X1_FASTMEM", "IUWP_X1_WINDOW_FIRST", "IUWP_X1_REGISTERS",
+                        "IUWP_X1_STAGE2", "IUWP_X1_HOT", "IUWP_X1_ARC", "IUWP_X1_PIC",
+                        "IUWP_X1_METADATA"):
             env.pop(setting, None)
         if args.cache and key == "R":
             env["IUWP_REGION_CACHE"] = str(args.cache.resolve())

@@ -61,7 +61,7 @@ static bool x1_field_region(DisasContext *s, unsigned cond, uint64_t taken)
     }
 
     X1Key k = x1_key(s);
-    k.kind = cas ? X1_COMPARE_EXCHANGE : X1_FIELD;
+    k.kind = cas ? (uc->x1_arc ? X1_ARC : X1_COMPARE_EXCHANGE) : X1_FIELD;
     k.tlb = TLB_MASK_TABLE_OFS(get_mem_index(s));
     for (unsigned i = 0; i < n; ++i) {
         if (x1_visible(uc, next + i * 4)) return false;
@@ -79,7 +79,8 @@ static bool x1_field_region(DisasContext *s, unsigned cond, uint64_t taken)
     tcg_gen_brcondi_i32(tcg, TCG_COND_EQ, result, X1_RETRY, slow);
     tcg_gen_brcondi_i32(tcg, TCG_COND_EQ, result, X1_MISS, miss);
     tcg_temp_free_i32(tcg, result);
-    gen_goto_tb(s, 0, hit);
+    if (!cas || !uc->x1_arc || !x1_arc_return(s, hit))
+        gen_goto_tb(s, 0, hit);
     gen_set_label(tcg, miss);
     x1_leave(tcg, end);
     gen_set_label(tcg, slow);

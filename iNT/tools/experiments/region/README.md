@@ -75,6 +75,22 @@ series for latency comparisons. [bench-stage1.c](bench-stage1.c)
 isolates the two mechanisms using short loops. Its results do not
 predict application speed.
 
+## Stage two on x64
+
+The [SwiftUI study](../../../../docs/ios-x1-stage2.md) reports a paired
+comparison against the same X1 executable, with Unicorn and WSM controls.
+Keep these paths off by default. `IUWP_X1_STAGE2=1` enables all four.
+Override any of `IUWP_X1_HOT`, `IUWP_X1_ARC`, `IUWP_X1_PIC` or
+`IUWP_X1_METADATA` with `0` or `1` for a single path. The stage-one memory
+and register experiments have independent switches.
+
+[stage2_runs.py](stage2_runs.py) records adjacent, order-balanced pairs
+with Windows job CPU times and processor load estimates. Use the
+[reporter](stage2_report.py) with `--verify-logs` to check local markers.
+Run [stage1_report.py](stage1_report.py) separately with `--stage2`
+or `--defaults` to see which paths ran. The [additional cases](stage2_cases.json)
+exercise decimal input and a SwiftUI appearance change.
+
 ## Earlier standalone X1 / X2 experiments
 
 在 Windows x64 仓库根目录运行。需先用项目构建脚本准备 Zig 0.14.1 和

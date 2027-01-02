@@ -1,0 +1,269 @@
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -367,6 +367,7 @@
+     int hooks_count[UC_HOOK_MAX];
+     X1Window x1_window;
+     bool x1_profile, x1_trace, x1_window_first;
++    bool x1_hot, x1_arc, x1_pic, x1_metadata;
+     bool iuwp_budget;
+     bool iuwp_local_stop;
+     const void *iuwp_stable_tlb;
+--- a/qemu/softmmu/memory.c
++++ b/qemu/softmmu/memory.c
+@@ -46,6 +46,11 @@
+ void iuwp_enable_identity_ram(struct uc_struct *uc)
+ {
+     uc->iuwp_identity_ram = true;
++    bool stage2 = x1_setting("IUWP_X1_STAGE2", false);
++    uc->x1_hot = x1_setting("IUWP_X1_HOT", stage2);
++    uc->x1_arc = x1_setting("IUWP_X1_ARC", stage2);
++    uc->x1_pic = x1_setting("IUWP_X1_PIC", stage2);
++    uc->x1_metadata = x1_setting("IUWP_X1_METADATA", stage2);
+     uc->x1_profile = x1_setting("IUWP_X1_PROFILE", false);
+     uc->x1_window_first = x1_setting("IUWP_X1_WINDOW_FIRST", false);
+     uc->x1_trace = x1_setting("IUWP_X1_REGISTERS", false);
+--- a/qemu/include/exec/exec-all.h
++++ b/qemu/include/exec/exec-all.h
+@@ -304,6 +304,8 @@
+     uint8_t iuwp_input, iuwp_skip, iuwp_output[2];
+     uint8_t iuwp_resume; /* offset immediately after the entry guard */
+     uint8_t iuwp_indirect;
++    uint8_t x1_watch;
++    uint32_t x1_heat[2]; /* each watched edge overflows once at promotion */
+     uint16_t lookup_span; /* extra same-page code dependency, never charged at entry */
+     target_ulong pc;   /* simulated PC corresponding to this block (EIP + CS base) */
+     target_ulong cs_base; /* CS base for this block */
+--- a/qemu/accel/tcg/translator.c
++++ b/qemu/accel/tcg/translator.c
+@@ -72,6 +72,8 @@
+     db->tb = tb;
+     db->pc_first = tb->pc;
+     tb->lookup_span = 0;
++    tb->x1_watch = 0;
++    tcg_ctx->lookup.site = tb->pc;
+     db->pc_next = db->pc_first;
+     db->is_jmp = DISAS_NEXT;
+     db->num_insns = 0;
+--- a/qemu/tcg/tcg.c
++++ b/qemu/tcg/tcg.c
+@@ -3959,6 +3959,7 @@
+
+ int tcg_gen_code(TCGContext *s, TranslationBlock *tb)
+ {
++    s->lookup.emitting = tb;
+     tb->iuwp_resume = 0;
+     tb->iuwp_input = tb->iuwp_skip = 0;
+     tb->iuwp_output[0] = tb->iuwp_output[1] = 0;
+@@ -4081,7 +4082,7 @@
+     s->iuwp_cond_label = NULL;
+     s->iuwp_cond_offset = 0;
+     if (s->iuwp_entry_poll && s->tb_jmp_insn_offset &&
+-        !s->native_in && !s->native_out && !tb->iuwp_indirect) {
++        !s->native_in && !s->native_out && !tb->iuwp_indirect && !(tb->x1_watch & 2)) {
+         int left = 6;
+         QTAILQ_FOREACH_REVERSE(op, &s->ops, link) {
+             if (op->opc == INDEX_op_goto_tb) {
+--- a/qemu/tcg/i386/tcg-target.inc.c
++++ b/qemu/tcg/i386/tcg-target.inc.c
+@@ -2596,8 +2596,20 @@
+                 s->tb_jmp_insn_offset[a0] = s->iuwp_cond_offset;
+                 ++iuwp_cond_sites;
+             } else {
++                TranslationBlock *site = s->lookup.emitting;
++                tcg_insn_unit *promote = NULL;
+                 x1_metric(s, X1_M_direct, 1);
++                if (site->x1_watch & (1u << a0)) {
++                    /* INC dword [rip + heat]. On overflow run the
++                     * original PC-write/exit stub instead of chaining. */
++                    tcg_out_modrm_offset(s, 0xff, 0, -1,
++                                         (intptr_t)&site->x1_heat[a0]);
++                    tcg_out8(s, OPC_JCC_short + JCC_JE);
++                    promote = s->code_ptr;
++                    tcg_out8(s, 0);
++                }
+                 iuwp_emit_jump_slot(s, a0);
++                if (promote) *promote = s->code_ptr - promote - 1;
+             }
+         } else {
+             /* indirect jump method */
+--- a/qemu/accel/tcg/cpu-exec.c
++++ b/qemu/accel/tcg/cpu-exec.c
+@@ -292,6 +292,21 @@
+     if (dispatch) {
+         dispatch[12]++;
+     }
++    /* A hot edge returns through its normal reset stub. Retire the
++     * entire source, including incoming links, before the next lookup.
++     * This also handles a self-edge without reusing the retired TB. */
++    if (last_tb && tb_exit < 2 && (last_tb->x1_watch & (1u << tb_exit)) &&
++        !last_tb->x1_heat[tb_exit] && !(tb_cflags(last_tb) & CF_INVALID)) {
++        X1Context *ctx = &uc->tcg_ctx->lookup;
++        X1Hot *slot = x1_hot_slot(ctx, last_tb->pc);
++        slot->pc = last_tb->pc;
++        slot->edge = tb_exit + 1;
++        if (uc->x1_profile) cpu_neg(cpu)->x1_flow[X1_M_promote]++;
++        mmap_lock();
++        tb_phys_invalidate(uc->tcg_ctx, last_tb, -1);
++        mmap_unlock();
++        last_tb = NULL;
++    }
+     tb = tb_lookup__cpu_state(cpu, &pc, &cs_base, &flags, cf_mask);
+     if (tb == NULL) {
+         if (dispatch) {
+--- a/qemu/target/arm/translate-a64.c
++++ b/qemu/target/arm/translate-a64.c
+@@ -1380,6 +1380,8 @@
+  * | sf | 0 1 1 0 1 0 | op |         imm19       |   Rt   |
+  * +----+-------------+----+---------------------+--------+
+  */
++#include "lookup.inc"
++
+ static void disas_comp_b_imm(DisasContext *s, uint32_t insn)
+ {
+     TCGContext *tcg_ctx = s->uc->tcg_ctx;
+@@ -1400,9 +1402,9 @@
+     tcg_gen_brcondi_i64(tcg_ctx, op ? TCG_COND_NE : TCG_COND_EQ,
+                         tcg_cmp, 0, label_match);
+
+-    gen_goto_tb(s, 0, s->base.pc_next);
++    x1_edge(s, 0, s->base.pc_next, insn);
+     gen_set_label(tcg_ctx, label_match);
+-    gen_goto_tb(s, 1, addr);
++    x1_edge(s, 1, addr, insn);
+ }
+
+ /* Test and branch (immediate)
+@@ -1432,12 +1434,11 @@
+     tcg_gen_brcondi_i64(tcg_ctx, op ? TCG_COND_NE : TCG_COND_EQ,
+                         tcg_cmp, 0, label_match);
+     tcg_temp_free_i64(tcg_ctx, tcg_cmp);
+-    gen_goto_tb(s, 0, s->base.pc_next);
++    x1_edge(s, 0, s->base.pc_next, insn);
+     gen_set_label(tcg_ctx, label_match);
+-    gen_goto_tb(s, 1, addr);
+-}
+-
+-#include "lookup.inc"
++    x1_edge(s, 1, addr, insn);
++}
++
+
+ /* Conditional branch (immediate)
+  *  31           25  24  23                  5   4  3    0
+@@ -1462,6 +1463,7 @@
+     if ((cond == 1 && lookup_region_emit(s, addr)) || x1_field_region(s, cond, addr)) {
+         return;
+     }
++    if (x1_metadata_loop(s, cond, addr)) return;
+     if (cond < 0x0e) {
+         /* genuinely conditional branches */
+         TCGLabel *label_match = gen_new_label(tcg_ctx);
+@@ -1502,9 +1504,9 @@
+         } else {
+             arm_gen_test_cc(tcg_ctx, cond, label_match);
+         }
+-        gen_goto_tb(s, 0, s->base.pc_next);
++        x1_edge(s, 0, s->base.pc_next, insn);
+         gen_set_label(tcg_ctx, label_match);
+-        gen_goto_tb(s, 1, addr);
++        x1_edge(s, 1, addr, insn);
+     } else {
+         /* 0xe and 0xf are both "always" conditions */
+         gen_goto_tb(s, 0, addr);
+--- a/qemu/include/hw/core/cpu.h
++++ b/qemu/include/hw/core/cpu.h
+@@ -285,6 +285,7 @@
+     IcountDecr *icount_decr_ptr;
+
+     /* Accessed in parallel; all accesses must be atomic */
++    uint64_t x1_epoch;
+     struct TranslationBlock *tb_jmp_cache[TB_JMP_CACHE_SIZE];
+
+     QTAILQ_ENTRY(CPUState) node;
+@@ -331,6 +332,7 @@
+ {
+     unsigned int i;
+
++    ++cpu->x1_epoch;
+     for (i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+         cpu->tb_jmp_cache[i] = NULL;
+     }
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -2251,6 +2251,7 @@
+     unsigned int slots = tb_jmp_cache_page_slots(cpu->uc);
+     unsigned int hash = tb_jmp_cache_hash_func(cpu->uc, page_addr);
+     unsigned int first = hash & ~(slots - 1);
++    ++cpu->x1_epoch;
+     memset(&cpu->tb_jmp_cache[first], 0, slots * sizeof(cpu->tb_jmp_cache[0]));
+ }
+
+--- a/qemu/accel/tcg/tcg-runtime.h
++++ b/qemu/accel/tcg/tcg-runtime.h
+@@ -26,6 +26,7 @@
+
+ DEF_HELPER_FLAGS_1(lookup_tb_ptr, TCG_CALL_NO_WG_SE, ptr, env)
+ DEF_HELPER_2(iuwp_profile_lookup, ptr, env, i32)
++DEF_HELPER_3(x1_target, ptr, env, i64, i32)
+
+ DEF_HELPER_FLAGS_1(exit_atomic, TCG_CALL_NO_WG, noreturn, env)
+
+--- a/qemu/accel/tcg/tcg-runtime.c
++++ b/qemu/accel/tcg/tcg-runtime.c
+@@ -205,6 +205,8 @@
+     return code;
+ }
+
++#include "x1-target.inc"
++
+ void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+ {
+     return iuwp_lookup(env, NULL);
+--- a/qemu/tcg/tcg-op.c
++++ b/qemu/tcg/tcg-op.c
+@@ -2776,7 +2776,18 @@
+         TCGv_ptr ptr;
+
+         ptr = tcg_temp_new_ptr(tcg_ctx);
+-        if (tcg_ctx->uc->iuwp_dispatch_stats) {
++        if ((kind == X1_MESSAGE || kind == X1_RETURN) &&
++            tcg_ctx->uc->x1_pic && tcg_ctx->iuwp_entry_poll &&
++            !tcg_ctx->native_in && !tcg_ctx->native_out &&
++            (!tcg_ctx->uc->iuwp_dispatch_stats || tcg_ctx->uc->x1_profile)) {
++            TCGv_i64 site = tcg_const_i64(tcg_ctx, tcg_ctx->lookup.site);
++            TCGv_i32 type = tcg_const_i32(tcg_ctx, kind);
++            gen_helper_x1_target(tcg_ctx, ptr, tcg_ctx->cpu_env, site, type);
++            tcg_temp_free_i32(tcg_ctx, type);
++            tcg_temp_free_i64(tcg_ctx, site);
++        } else if (tcg_ctx->uc->iuwp_dispatch_stats) {
++            if (kind == X1_RETURN) kind = 3;
++            if (kind == X1_MESSAGE) kind = 1;
+             TCGv_i32 profile_kind = tcg_const_i32(tcg_ctx, kind);
+             gen_helper_iuwp_profile_lookup(tcg_ctx, ptr, tcg_ctx->cpu_env, profile_kind);
+             tcg_temp_free_i32(tcg_ctx, profile_kind);
+--- a/uc.c
++++ b/uc.c
+@@ -1222,6 +1222,13 @@
+     // If UC_CTL_UC_USE_EXITS is set, then the @until param won't have any
+     // effect. This is designed for the backward compatibility.
+     if (!uc->use_exits) {
++        /* A newly selected stop can be inside a previously chained TB
++         * or its extended lookup_span. Invalidating after the run alone
++         * only handles the previous exit. Ignore unmapped sentinels. */
++        if (uc->iuwp_identity_ram && uc->nested_level < UC_MAX_NESTED_LEVEL &&
++            uc->memory_mapping(uc, until)) {
++            uc->uc_invalidate_tb(uc, until, 1);
++        }
+         uc->exits[uc->nested_level - 1] = until;
+     }
+
+@@ -2768,6 +2775,9 @@
+             g_tree_remove_all(uc->ctl_exits);
+
+             for (size_t i = 0; i < cnt; i++) {
++                if (uc->iuwp_identity_ram && uc->memory_mapping(uc, exits[i])) {
++                    uc->uc_invalidate_tb(uc, exits[i], 1);
++                }
+                 uc_add_exit(uc, exits[i]);
+             }
+         } else {

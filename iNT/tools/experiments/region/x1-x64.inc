@@ -205,7 +205,7 @@ static unsigned x1_generate_field(uint8_t *out, const X1Key *k)
     X1Emitter code = { .bytes = out, .profile = k->profile };
     X1Emitter *b = &code;
     uint32_t first = k->words[0], second = k->words[1];
-    if (k->kind == X1_COMPARE_EXCHANGE) {
+    if (k->kind == X1_COMPARE_EXCHANGE || k->kind == X1_ARC) {
         unsigned old = (first >> 16) & 31, tmp = first & 31;
         x1_gpr(b, 0x8b, X1_LEFT, (second >> 5) & 31);
         x1_translate_field(b, k, true);
@@ -218,9 +218,10 @@ static unsigned x1_generate_field(uint8_t *out, const X1Key *k)
         x1_gpr(b, 0x89, X1_LEFT, tmp);
         x1_count(b, X1_CAS);
         X1_OP(0x4d, 0x29, 0xc8);                     /* cmp observed,saved */
+        if (k->kind == X1_ARC) x1_jump(b, 0x84, L_HIT);
         x1_sub_flags(b, k);
         /* x1_sub_flags ends in OR of the two halves of the difference. */
-        x1_jump(b, 0x84, L_HIT);
+        if (k->kind != X1_ARC) x1_jump(b, 0x84, L_HIT);
         x1_count(b, X1_COLLISION);
     } else {
         x1_gpr(b, 0x8b, X1_LEFT, (first >> 5) & 31);
@@ -236,6 +237,16 @@ static unsigned x1_generate_field(uint8_t *out, const X1Key *k)
     x1_exit_id(b, X1_MISS);
     x1_jump(b, 0, L_DONE);
     b->label[L_HIT] = b->size;
+    if (k->kind == X1_ARC) {
+        /* CAS success fixes the following CMP to equal, including C.
+         * The slow and mismatched cases still report the observed word. */
+        x1_trace_metric(b, X1_M_arc_equal, 1);
+        X1_OP(0x31, 0xc0);
+        X1_OP(0x89, 0x81); x1_u32(b, k->nf);
+        X1_OP(0x89, 0x81); x1_u32(b, k->vf);
+        X1_OP(0x89, 0x81); x1_u32(b, k->zf);
+        X1_OP(0xff, 0xc0, 0x89, 0x81); x1_u32(b, k->cf);
+    }
     x1_exit_id(b, X1_HIT);
     x1_jump(b, 0, L_DONE);
     b->label[L_MEMORY] = b->size;

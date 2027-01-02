@@ -154,7 +154,7 @@ static void x1_dispatch(DisasContext *s, const LookupRegion *r)
     /* Reuse the architecture decoder for authentication, TBI and BTYPE.
      * The PC lookup uses the actual authenticated destination each time. */
     disas_uncond_b_reg(s, r->dispatch);
-    iuwp_gen_lookup_and_goto_ptr(tcg, s->iuwp_lookup_kind);
+    iuwp_gen_lookup_and_goto_ptr(tcg, s->uc->x1_pic ? X1_MESSAGE : s->iuwp_lookup_kind);
     s->base.is_jmp = DISAS_NORETURN;
 }
 
@@ -195,7 +195,9 @@ static TCGv_i32 x1_issue(TCGContext *tcg, X1Context *ctx)
     return result;
 }
 
+#include "x1-tier.inc"
 #include "x1-fields.inc"
+#include "x1-metadata.inc"
 #include "x1-registers.inc"
 
 static bool lookup_region_emit(DisasContext *s, uint64_t tail)

@@ -15,6 +15,9 @@ load_fast store_fast atomic_fast gpr_load gpr_store direct direct_reset indirect
 unlinked trace trace_insns trace_edges trace_tail trace_forward trace_dead trace_vector
 trace_flags trace_poll lookup field_poll leaf_load leaf_store extra cas field collision
 memory_exit lookup_slow auth_exit promoted""".split())
+STAGE2 = set("""promote hot_compile hot_taken hot_fall hot_constant hot_elide hot_tail
+tier_poll arc_equal arc_return pic pic_hit predicted returns messages message_hit
+metadata metadata_retry witness witness_tail""".split())
 
 
 def snapshots(text):
@@ -31,11 +34,22 @@ def snapshots(text):
             if key in point or not value.isdecimal():
                 raise ValueError("Invalid counter")
             point[key] = int(value)
-        if point.keys() != FIELDS or (readings and any(point[k] < readings[-1][k] for k in FIELDS)):
+        if point.keys() not in (FIELDS, FIELDS | STAGE2) or (
+                readings and (point.keys() != readings[-1].keys() or
+                              any(point[k] < readings[-1][k] for k in point))):
             raise ValueError("Missing or decreasing counter")
         # A mistake at a single paint marker can disappear when totals
         # are aggregated over the whole action. Check every delta first.
         prior = readings[-1] if readings else Counter()
+        if "pic" in point:
+            d = {k: point[k] - prior[k] for k in STAGE2 | {"cas"}}
+            if not (d["message_hit"] <= d["messages"] <= d["pic"] and
+                    d["predicted"] <= d["returns"] <= d["pic"] and
+                    d["predicted"] + d["message_hit"] <= d["pic_hit"] <= d["pic"] and
+                    d["arc_return"] <= d["arc_equal"] <= d["cas"] and
+                    d["witness_tail"] == 3 * d["witness"] and
+                    d["hot_taken"] + d["hot_fall"] <= d["hot_tail"]):
+                raise ValueError("Inconsistent stage two counters")
         for name in ("load", "store", "atomic"):
             total, tlb, fast = (point[name + s] - prior[name + s]
                                 for s in ("s", "_tlb", "_fast"))
@@ -54,10 +68,12 @@ def ratio(top, bottom):
 
 
 def derived(c, metrics):
-    charged = c["insns"] + c["trace_tail"] + c["loop_insns"] + c["extra"]
+    inline = sum(c.get(k, 0) for k in ("hot_tail", "arc_return", "witness_tail"))
+    inline += 7 * c.get("metadata", 0)
+    charged = c["insns"] + c["trace_tail"] + c["loop_insns"] + c["extra"] + inline
     # Lookup owns the CMP and B. Its initial LDP is ordinary TCG. Include
     # only committed tails, with the original decoder handling auth exits.
-    covered = c["trace_insns"] + 2 * c["lookup"] + c["extra"]
+    covered = c["trace_insns"] + 2 * c["lookup"] + c["extra"] + inline
     hit = c["way0"] + c["way1"] - c["unlinked"]
     if not (charged and covered <= charged and c["direct_reset"] <= c["direct"] and
             0 <= hit <= c["way0"] + c["way1"] <= c["indirect"] and
@@ -113,7 +129,9 @@ def capture(args, cases, passes):
     for mode in passes:
         args.markers_only = mode == "swift"
         setting = "IUWP_PROFILE_GUEST" if args.markers_only else "IUWP_X1_PROFILE"
-        settings = {setting: "1", **switches("O" if args.defaults else "R")}
+        settings = {setting: "1", **switches("O" if args.defaults or args.stage2 else "R")}
+        if args.stage2:
+            settings["IUWP_X1_STAGE2"] = "1"
         for i, case in enumerate(cases):
             path = args.directory / f"{mode}-{i}.log"
             _, submits, _ = record(args, case, args.region, path, settings)
@@ -129,11 +147,14 @@ def main():
     parser.add_argument("--launcher", type=Path, default=HERE.parents[1] / "ipa.py")
     parser.add_argument("--region", type=Path, help="record with this X1 host before analysis")
     parser.add_argument("--inputs", type=Path)
-    parser.add_argument("--defaults", action="store_true",
-                        help="collect only the counter control with both experimental paths off")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--defaults", action="store_true",
+                       help="collect only the counter control with all experimental paths off")
+    modes.add_argument("--stage2", action="store_true",
+                       help="collect only stage two counters with Fastmem and register chains off")
     args = parser.parse_args()
     cases = json.loads(args.cases.read_text(encoding="utf-8"))
-    passes = ("flow",) if args.defaults else ("flow", "swift")
+    passes = ("flow",) if args.defaults or args.stage2 else ("flow", "swift")
     if args.region:
         if not args.inputs:
             parser.error("Recording requires --inputs")
@@ -146,10 +167,14 @@ def main():
             path = args.directory / f"{name}-{i}.log"
             text = path.read_text(encoding="utf-8")
             rows.extend(flow_rows(case, text) if name == "flow" else sample_rows(case, text, index))
-        if args.defaults and any(r["trace"] or r["load_fast"] or r["store_fast"] or
-                                 r["atomic_fast"] for r in rows):
-            raise ValueError("Unexpected fast path in defaults control")
-        suffix = "defaults" if args.defaults else name
+        if (args.defaults or args.stage2) and any(
+                r["trace"] or r["load_fast"] or r["store_fast"] or r["atomic_fast"] for r in rows):
+            raise ValueError("Unexpected stage one fast path")
+        if args.defaults and any(r.get(k) for r in rows for k in STAGE2):
+            raise ValueError("Unexpected stage two activity in defaults control")
+        if args.stage2 and any(not STAGE2.issubset(r) for r in rows):
+            raise ValueError("Missing stage two instrumentation")
+        suffix = "defaults" if args.defaults else "stage2" if args.stage2 else name
         write(Path(f"{args.output}-{suffix}.csv"), rows)
 
 

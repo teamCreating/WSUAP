@@ -7,7 +7,7 @@
 /* The inline code contains only relative branches and CPU field offsets.
  * Page addresses, PAC keys, process pointers and TCG link sites stay local. */
 enum { X1_CAPACITY = 512, X1_WORDS = 9 };
-enum X1Kind { X1_LOOKUP, X1_COMPARE_EXCHANGE, X1_FIELD };
+enum X1Kind { X1_LOOKUP, X1_COMPARE_EXCHANGE, X1_FIELD, X1_ARC };
 typedef struct {
     uint32_t words[X1_WORDS]; /* head, tail, optional dispatch */
     uint32_t profile, flags, regs, nf, zf, cf, vf, stop, budget;
@@ -31,14 +31,36 @@ typedef struct {
     uint8_t bytes[X1_CAPACITY];
 } X1Block;
 
+enum { X1_THRESHOLD = 64, X1_HOT_SLOTS = 4096, X1_TARGET_SETS = 1024,
+       X1_MESSAGE = 4, X1_RETURN = 5 };
+typedef struct {
+    uint64_t pc;
+    unsigned edge;
+} X1Hot;
+
+typedef struct {
+    uint64_t site, epoch;
+    struct TranslationBlock *way[4];
+    unsigned next, last;
+} X1Targets;
+
 typedef struct {
     uint64_t counts[X1_COUNT];
+    struct TranslationBlock *emitting;
+    uint64_t site;
+    X1Hot hot[X1_HOT_SLOTS];
+    X1Targets targets[X1_TARGET_SETS];
     X1Block registers; /* Scratch body, consumed before the next TB. */
     X1Block entries[16];
     const X1Block *current;
     unsigned next;
     bool profile, configured;
 } X1Context;
+
+static inline X1Hot *x1_hot_slot(X1Context *ctx, uint64_t pc)
+{
+    return &ctx->hot[((pc >> 2) ^ (pc >> 16)) & (X1_HOT_SLOTS - 1)];
+}
 
 /* The reader accepts only a complete local record with an identical key. */
 unsigned x1_read(const X1Key *, uint8_t *, uint64_t *);

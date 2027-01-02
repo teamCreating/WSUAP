@@ -1,0 +1,42 @@
+[
+  {
+    "name": "Decimal",
+    "archive": "calculator.ipa",
+    "sha256": "7c309a4575f10f05f0a97e6e4459182d68256620759dcacd5e93c98d1fadc662",
+    "bundle": "com.c12n.calculator",
+    "display": "390x844",
+    "action": [
+      "0.138,0.824",
+      "0.379,0.824",
+      "0.615,0.936",
+      "0.379,0.602",
+      "0.861,0.713",
+      "0.615,0.824",
+      "0.615,0.936",
+      "0.379,0.602",
+      "0.861,0.936"
+    ],
+    "reset": [
+      "0.138,0.49"
+    ],
+    "rgb": "37ca07572f6e922552628c0935bb0438274cf71ab06c99ead07229b6661552bf",
+    "stdout": ""
+  },
+  {
+    "name": "Appearance",
+    "archive": "filemanager.ipa",
+    "sha256": "f2a87e96163ea0b581b15efe54d143d83547c18332cba24a5f8cec81274760d1",
+    "bundle": "com.xsxs18.FileManager",
+    "display": "390x844",
+    "action": [
+      "0.833,0.965",
+      "0.340,0.452"
+    ],
+    "reset": [
+      "0.340,0.349",
+      "0.164,0.965"
+    ],
+    "rgb": "3a0726411fd6657037313e8963b71b9d786cdfa8b39bccb96c747b4d8b33db28",
+    "stdout": ""
+  }
+]

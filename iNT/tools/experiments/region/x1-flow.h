@@ -29,7 +29,11 @@ bool x1_setting(const char *, bool);
     X(gpr_load) X(gpr_store) X(direct) X(direct_reset) X(indirect) \
     X(way0) X(way1) X(unlinked) X(trace) X(trace_insns) X(trace_edges) X(trace_tail) \
     X(trace_forward) X(trace_dead) X(trace_vector) X(trace_flags) X(trace_poll) \
-    X(lookup) X(field_poll) X(leaf_load) X(leaf_store)
+    X(lookup) X(field_poll) X(leaf_load) X(leaf_store) \
+    X(promote) X(hot_compile) X(hot_taken) X(hot_fall) X(hot_constant) X(hot_elide) \
+    X(hot_tail) X(tier_poll) X(arc_equal) X(arc_return) X(pic) X(pic_hit) \
+    X(predicted) X(returns) X(messages) X(message_hit) X(metadata) X(metadata_retry) \
+    X(witness) X(witness_tail)
 #define X1_ENUM(x) X1_M_##x,
 enum X1Metric { X1_METRICS(X1_ENUM) X1_METRICS_COUNT };
 #undef X1_ENUM
