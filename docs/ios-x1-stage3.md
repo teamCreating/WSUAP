@@ -1,4 +1,10 @@
-# X1 P7–P9 on SwiftUI release IPAs
+# X1 follow-up on register carry, ARC and dynamic dispatch
+
+**Numbering correction.** The labels P7, P8 and P9 in this historical
+experiment refer to extensions of roadmap P2, P4 and P5 respectively.
+The old switch names and CSV identifiers remain unchanged for reproduction.
+See [roadmap phase three](ios-x1-roadmap3.md) for SIMD copies, scheduling
+and persistent startup caches.
 
 **Keep the three new paths opt-in.** Compared with the previous default X1, enabling all three changed paired whole-run time by **+0.29% on Calculator** and **−0.49% on FileManager**. Both intervals include zero. The host cycle changes were −0.06% and −0.49%, also inconclusive. The new build was substantially faster than both external engines on these two workloads. Most of that advantage already existed in the prior X1.
 

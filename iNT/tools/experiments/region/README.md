@@ -98,11 +98,34 @@ input hashes, job CPU time and background load. [tuning_report.py](tuning_report
 checks the complete schedule before forming paired contrasts. Use the
 [small loops](bench-tuning.c) separately to check which paths a change affects.
 
-## Stage three on x64
+## Roadmap phase three on x64 (P7–P9)
 
-The [SwiftUI comparison](../../../../docs/ios-x1-stage3.md) includes the
+Use [the P7–P9 study](../../../../docs/ios-x1-roadmap3.md) for the original
+roadmap. `IUWP_X1_ROADMAP3=1` enables these paths independently of the
+earlier register, reference-count and dispatch experiments. Each switch
+can override the group. All default to off.
+
+| Roadmap | Switch | Scope |
+| --- | --- | --- |
+| P7 | `IUWP_X1_COPY` | Full-width SIMD memory operations and forwarding between compatible loads and stores |
+| P8 | `IUWP_X1_POLL` | Compact scheduler budget and stop check at translated block entry |
+| P9 | `IUWP_X1_PREWARM` | Persistent X1 leaves and integer bodies in a startup snapshot |
+
+For P9, set `IUWP_REGION_CACHE` to an existing trusted private directory
+per app. The first process trains the pack. Later processes open it at
+engine setup and match guest code again before use. Without a directory
+the in-process cache remains available. `IUWP_X1_PACK_REPORT=1` prints
+one line of startup counters at shutdown. Do not share cache files.
+
+[roadmap3_runs.py](roadmap3_runs.py) compares cold and warm launches.
+[roadmap3_report.py](roadmap3_report.py) reconstructs the summary.
+[bench-roadmap3.c](bench-roadmap3.c) checks short loops separately.
+
+## Earlier x64 follow-up on P2, P4 and P5
+
+The [earlier SwiftUI comparison](../../../../docs/ios-x1-stage3.md) includes the
 prior executable, same-build controls, Unicorn and WSM. Use
-`IUWP_X1_STAGE3=1` for all three new paths, or set `IUWP_X1_CARRY`,
+`IUWP_X1_STAGE3=1` for that historical group, or set `IUWP_X1_CARRY`,
 `IUWP_X1_ARC_LINK` and `IUWP_X1_DISPATCH` individually. They default to
 off and do not require the stage-one or stage-two group.
 

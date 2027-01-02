@@ -52,12 +52,15 @@ class CycleTiming(Timing):
             time.sleep(0.025)
         raise RuntimeError(f"Could not identify the benchmark process for {path.name}")
 
+    def read_output(self, launcher, timeout):
+        return launcher.communicate(timeout=timeout)
+
     def communicate(self, job, launcher, cmd, timeout):
         path = Path(cmd[cmd.index("--host") + 1]).resolve(strict=True)
         start = time.monotonic()
         handle = self.find_host(job, launcher, path, start + min(timeout, 5))
         try:
-            output = launcher.communicate(timeout=timeout - (time.monotonic() - start))
+            output = self.read_output(launcher, timeout - (time.monotonic() - start))
             cycles = ct.c_uint64()
             if not self.os.QueryProcessCycleTime(handle, ct.byref(cycles)):
                 raise ct.WinError(ct.get_last_error())

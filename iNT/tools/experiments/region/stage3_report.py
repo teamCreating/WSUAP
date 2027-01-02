@@ -60,6 +60,10 @@ def analyze(path, cases, mode, seed, verify=False, replay=None):
     if verify and include_cycles != (meta.get("timer") == "CycleTiming"):
         raise ValueError("Unexpected cycle measurement")
     metrics = (*METRICS, "host_cycles") if include_cycles else METRICS
+    return summarize_pairs(panels, cases, contrasts, metrics)
+
+
+def summarize_pairs(panels, cases, contrasts, metrics):
     data = list(summarize_contrasts(panels, cases, contrasts, metrics))
     for row in data:
         # A short burst can pass the whole-run load limits. Report the

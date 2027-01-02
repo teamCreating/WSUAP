@@ -81,7 +81,7 @@ class Timing:
             raise ct.WinError(ct.get_last_error())
         try:
             start = self.ticks()
-            t = time.perf_counter_ns()
+            self.started_ns = t = time.perf_counter_ns()
             with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
                 try:
                     mask, system = ct.c_size_t(), ct.c_size_t()
@@ -154,7 +154,7 @@ def collect(args, cases, paths, plan, settings, timer=Timing):
         raise ValueError("Replay requires whole pairs within the original schedule")
     meta = dict(blocks=args.blocks, controls=args.controls, seed=args.seed, core=args.core,
                 replay=args.replay, hashes={str(k): v for k, v in hashes.items()},
-                settings=settings, hosts={k: str(p) for k, p in paths.items()}, timer=timer.__name__,
+                settings=settings, hosts={k: str(p) for k, p in paths.items()}, timer=type(observer).__name__,
                 groups=[(b, c["name"], order) for b, c, order in plan])
     (args.output / "plan.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with (args.output / "samples.csv").open("x", encoding="utf-8", newline="") as stream:
@@ -166,7 +166,8 @@ def collect(args, cases, paths, plan, settings, timer=Timing):
                 log = args.output / f"{pair}-{key}.log"
                 when = datetime.now().astimezone().isoformat(timespec="seconds")
                 _, frames, rgb = record(args, case, paths[key], log, settings[key], run=observer)
-                marks, state, font = parse(log.read_text(encoding="utf-8"), True)
+                marks, state, font = parse(log.read_text(encoding="utf-8"), True,
+                                           allow_pack="pack_loaded" in observer.stats)
                 durations = dict(intervals(case, marks, True, True))
                 row = dict(pair=pair, block=block, case=case["name"], order=order, host=key,
                            started=when, whole=f"{observer.elapsed / 1e6:.4f}", **durations,

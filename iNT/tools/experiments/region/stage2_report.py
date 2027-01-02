@@ -110,7 +110,8 @@ def verify_logs(rows, cases, folder, allowed="UBRW"):
         if len(host) != 1 or host not in allowed:
             raise ValueError("Unknown engine")
         path = folder / f"{n}-{host}.log"
-        marks, state, font = parse(path.read_text(encoding="utf-8"), markers_only=True)
+        marks, state, font = parse(path.read_text(encoding="utf-8"), markers_only=True,
+                                   allow_pack="pack_loaded" in row)
         case = by_name[row["case"]]
         observed = dict(intervals(case, marks, True, True))
         count = len(case["action"])

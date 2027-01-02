@@ -10,6 +10,9 @@ import re
 
 from profile_runs import HERE, orders
 
+PACK = re.compile(r"iNTX1Pack loaded=(\d+) hits=(\d+) reused=(\d+) added=(\d+) "
+                  r"saved=([01]) rejected=([01]) prepared=(\d+) replayed=(\d+)")
+
 
 @dataclass
 class GuestMarker:
@@ -26,11 +29,13 @@ class Marker(GuestMarker):
     samples: Counter
 
 
-def parse(text, markers_only=False):
+def parse(text, markers_only=False, *, allow_pack=False):
     markers, guest, samples = [], [], Counter()
     diagnostics = []
     for line in text.splitlines():
         if not line.strip():
+            continue
+        if allow_pack and PACK.fullmatch(line):
             continue
         if line.startswith("iNTPhaseSample "):
             _, image, count = line.split()

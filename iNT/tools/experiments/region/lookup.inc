@@ -92,6 +92,13 @@ static bool lookup_region_decode(DisasContext *s, uint64_t tail, LookupRegion *r
 
 static const X1Block *x1_compile(X1Context *ctx, const X1Key *key, const LookupRegion *r)
 {
+    if (ctx->pack) {
+        const X1Block *hit = x1_pack_find(ctx->pack, key);
+        if (hit) {
+            ctx->counts[X1_REUSED]++;
+            return hit;
+        }
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(ctx->entries); ++i) {
         const X1Block *block = &ctx->entries[i];
         if (block->length && !memcmp(&block->key, key, sizeof(*key))) {
@@ -101,13 +108,14 @@ static const X1Block *x1_compile(X1Context *ctx, const X1Key *key, const LookupR
     }
     X1Block *block = &ctx->entries[ctx->next++ % ARRAY_SIZE(ctx->entries)];
     block->key = *key;
-    block->length = x1_read(key, block->bytes, ctx->counts);
+    block->length = ctx->pack ? 0 : x1_read(key, block->bytes, ctx->counts);
     if (!block->length) {
         block->length = key->kind == X1_LOOKUP ? x1_generate(block->bytes, key, r)
                                                : x1_generate_field(block->bytes, key);
         if (!block->length) return NULL;
         ctx->counts[X1_GENERATED]++;
-        x1_write(key, block->bytes, block->length, ctx->counts);
+        if (ctx->pack) x1_pack_add(ctx->pack, block);
+        else x1_write(key, block->bytes, block->length, ctx->counts);
     }
     return block;
 }
@@ -283,8 +291,27 @@ void iuwp_x1_marker(uc_engine *uc)
             c[X1_REFUND], c[X1_WRITABLE]);
 }
 
+void iuwp_x1_prewarm(uc_engine *uc)
+{
+    TCGContext *s = uc->tcg_ctx;
+    if (s && !s->lookup.pack) {
+        extern void x1_prepare_bodies(TCGContext *);
+        s->lookup.pack = x1_pack_open();
+        if (s->lookup.pack && !uc->x1_profile && !uc->x1_trace && !uc->x1_hot &&
+            !uc->x1_carry && !s->native_in && !s->native_out)
+            x1_prepare_bodies(s);
+    }
+}
+
 void iuwp_region_report(uc_engine *uc)
 {
+    if (uc->tcg_ctx && uc->tcg_ctx->lookup.pack) {
+        X1Context *ctx = &uc->tcg_ctx->lookup;
+        x1_pack_close(ctx->pack, ctx->prepared, ctx->warm_stats[1]);
+        free(ctx->warm);
+        ctx->warm = NULL;
+        ctx->pack = NULL;
+    }
     if (!uc->tcg_ctx || !uc->tcg_ctx->lookup.profile || uc->x1_profile) return;
     uint64_t *c = uc->tcg_ctx->lookup.counts;
     fprintf(stderr, "iNTField cas=%" PRIu64 " changed=%" PRIu64 " read=%" PRIu64

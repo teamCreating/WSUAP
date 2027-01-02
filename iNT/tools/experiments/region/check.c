@@ -302,7 +302,9 @@ static void dispatch(unsigned kind, unsigned seed, unsigned klass, bool invalida
                     REQUIRE(counts[X1_DISPATCH] == 1u + pass);
                     REQUIRE(counts[X1_REFUND] == (kind == 4));
                 }
-                REQUIRE(counts[X1_GENERATED] + counts[X1_LOADED] == 1u + pass);
+                uint64_t compiled = counts[X1_GENERATED] + counts[X1_LOADED];
+                if (getenv("IUWP_X1_PREWARM")) compiled += counts[X1_REUSED];
+                REQUIRE(compiled == 1u + pass);
                 if (probe) memcpy(probe->counts, counts, sizeof counts);
             }
         }
@@ -315,14 +317,32 @@ static void dispatch(unsigned kind, unsigned seed, unsigned klass, bool invalida
 #include "check-stage1.inc"
 #include "check-stage2.inc"
 #include "check-stage3.inc"
+#include "check-roadmap3.inc"
 
 int main(int argc, char **argv) {
     const char *settings[] = {"IUWP_X1_STAGE2", "IUWP_X1_HOT", "IUWP_X1_ARC", "IUWP_X1_PIC",
                               "IUWP_X1_METADATA", "IUWP_X1_PROFILE", "IUWP_X1_FASTMEM",
                               "IUWP_X1_REGISTERS", "IUWP_X1_WINDOW_FIRST", "IUWP_X1_STAGE3",
-                              "IUWP_X1_CARRY", "IUWP_X1_ARC_LINK", "IUWP_X1_DISPATCH"};
+                              "IUWP_X1_CARRY", "IUWP_X1_ARC_LINK", "IUWP_X1_DISPATCH",
+                              "IUWP_X1_ROADMAP3", "IUWP_X1_COPY", "IUWP_X1_POLL",
+                              "IUWP_X1_PREWARM", "IUWP_X1_PACK_REPORT"};
     for (unsigned i = 0; i < sizeof settings / sizeof *settings; ++i)
         REQUIRE(!_putenv_s(settings[i], ""));
+    if (argc == 2 && !strcmp(argv[1], "roadmap3")) {
+        check_roadmap3();
+        return 0;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "body") || !strcmp(argv[1], "body-alt"))) {
+        check_cached_body(!strcmp(argv[1], "body-alt"));
+        return 0;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "pack") || !strcmp(argv[1], "pack-alt"))) {
+        REQUIRE(!_putenv_s("IUWP_X1_PREWARM", "1"));
+        REQUIRE(!_putenv_s("IUWP_X1_PACK_REPORT", "1"));
+        CacheProbe probe = {0};
+        dispatch(2, 0, !strcmp(argv[1], "pack") ? 16 : 15, false, &probe);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "stage3")) {
         check_stage3();
         return 0;

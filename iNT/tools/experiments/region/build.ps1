@@ -34,12 +34,16 @@ try {
     if ($LASTEXITCODE) { throw 'X1 hot paths, ARC, message or metadata checks failed.' }
     & "$out/check.exe" stage3
     if ($LASTEXITCODE) { throw 'X1 register carry, return or dispatch checks failed.' }
+    & "$out/check.exe" roadmap3
+    if ($LASTEXITCODE) { throw 'X1 SIMD and scheduling checks failed.' }
 } finally {
     $env:IUWP_REGION_STATS = $oldStats
     $env:IUWP_REGION_CACHE = $oldCache
 }
 & "$root/.venv/Scripts/python.exe" -B "$PSScriptRoot/cache_check.py" "$out/check.exe"
 if ($LASTEXITCODE) { throw 'X1 cache verification failed.' }
+& "$root/.venv/Scripts/python.exe" -B "$PSScriptRoot/pack_check.py" "$out/check.exe"
+if ($LASTEXITCODE) { throw 'X1 startup pack verification failed.' }
 & $zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -Wall -Wextra -municode -DIUWP_X1_STAGE1 `
     "-I$root/third_party/idroid" "-I$out/include" "-I$root/src" `
     "$root/src/main.cpp" "$root/src/windows/desktop.cpp" "$root/../engines/ios/unicorn.cpp" `

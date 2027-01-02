@@ -1,0 +1,181 @@
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -369,6 +369,7 @@
+     bool x1_profile, x1_trace, x1_window_first;
+     bool x1_hot, x1_arc, x1_pic, x1_metadata;
+     bool x1_carry, x1_arc_link, x1_dispatch;
++    bool x1_copy, x1_poll;
+     bool iuwp_budget;
+     bool iuwp_local_stop;
+     const void *iuwp_stable_tlb;
+--- a/qemu/softmmu/memory.c
++++ b/qemu/softmmu/memory.c
+@@ -46,6 +46,9 @@
+ void iuwp_enable_identity_ram(struct uc_struct *uc)
+ {
+     uc->iuwp_identity_ram = true;
++    bool phase = x1_setting("IUWP_X1_ROADMAP3", false);
++    uc->x1_copy = x1_setting("IUWP_X1_COPY", phase);
++    uc->x1_poll = x1_setting("IUWP_X1_POLL", phase);
+     bool stage3 = x1_setting("IUWP_X1_STAGE3", false);
+     uc->x1_carry = x1_setting("IUWP_X1_CARRY", stage3);
+     uc->x1_arc_link = x1_setting("IUWP_X1_ARC_LINK", stage3);
+@@ -58,6 +61,10 @@
+     uc->x1_profile = x1_setting("IUWP_X1_PROFILE", false);
+     uc->x1_window_first = x1_setting("IUWP_X1_WINDOW_FIRST", false);
+     uc->x1_trace = x1_setting("IUWP_X1_REGISTERS", false);
++    if (x1_setting("IUWP_X1_PREWARM", phase)) {
++        extern void iuwp_x1_prewarm(struct uc_struct *);
++        iuwp_x1_prewarm(uc);
++    }
+     if (uc->iuwp_local_stop && TARGET_PAGE_BITS == X1_PAGE_SHIFT &&
+         uc->iuwp_cache_end > uc->iuwp_cache_base && !uc->snapshot_level &&
+         x1_setting("IUWP_X1_FASTMEM", false)) x1_window_open(&uc->x1_window);
+--- a/qemu/target/arm/translate-a64.c
++++ b/qemu/target/arm/translate-a64.c
+@@ -1009,6 +1009,12 @@
+ static void do_fp_st(DisasContext *s, int srcidx, TCGv_i64 tcg_addr, int size)
+ {
+     TCGContext *tcg_ctx = s->uc->tcg_ctx;
++    if (size == 4 && s->uc->x1_copy && vec_full_reg_size(s) == 16 &&
++        !tcg_ctx->native_in && !tcg_ctx->native_out && iuwp_pair_q(s)) {
++        tcg_gen_iuwp_qmem(tcg_ctx, tcg_addr, get_mem_index(s),
++                          srcidx | (1u << IUWP_Q_COUNT_SHIFT) | IUWP_Q_STORE);
++        return;
++    }
+     /* This writes the bottom N bits of a 128 bit wide vector to memory */
+     TCGv_i64 tmp = tcg_temp_new_i64(tcg_ctx);
+     tcg_gen_ld_i64(tcg_ctx, tmp, tcg_ctx->cpu_env, fp_reg_offset(s, srcidx, MO_64));
+@@ -1045,6 +1051,12 @@
+ static void do_fp_ld(DisasContext *s, int destidx, TCGv_i64 tcg_addr, int size)
+ {
+     TCGContext *tcg_ctx = s->uc->tcg_ctx;
++    if (size == 4 && s->uc->x1_copy && vec_full_reg_size(s) == 16 &&
++        !tcg_ctx->native_in && !tcg_ctx->native_out && iuwp_pair_q(s)) {
++        tcg_gen_iuwp_qmem(tcg_ctx, tcg_addr, get_mem_index(s),
++                          destidx | (1u << IUWP_Q_COUNT_SHIFT));
++        return;
++    }
+     /* This always zero-extends and writes to a full 128 bit wide vector */
+     TCGv_i64 tmplo = tcg_temp_new_i64(tcg_ctx);
+     TCGv_i64 tmphi;
+@@ -14833,7 +14845,8 @@
+         !s->fp_excp_el && vec_full_reg_size(s) == 16) {
+         record->ram_loop_mmu = get_mem_index(s) + 1;
+     }
+-    if ((record->native_in || record->native_out || record->ram_loop_mmu) &&
++    if ((record->native_in || record->native_out || record->ram_loop_mmu ||
++         record->lookup.warm) &&
+         record->native_count < ARRAY_SIZE(record->native_words)) {
+         record->native_words[record->native_count++] = insn;
+     }
+--- a/qemu/tcg/tcg.c
++++ b/qemu/tcg/tcg.c
+@@ -3878,8 +3878,15 @@
+     tcg_out8(s, 0x05); /* add eax, imm32 */
+     tcg_out32(s, (1u << 16) | (insns ? insns : 1));
+     tcg_out_st(s, TCG_TYPE_I32, count, TCG_AREG0, budget);
+-    tcg_out_modrm_offset(s, OPC_MOVZWL, flag, TCG_AREG0, exit_hi);
+-    tgen_arithr(s, ARITH_OR, count, flag);
++    if (s->uc->x1_poll && !s->native_in && !s->native_out) {
++        /* Only bit 15 of exit_hi participates. OR AX,[exit_hi] preserves
++         * the upper block counter and leaves the stored charge unchanged. */
++        tcg_out_modrm_offset(s, OPC_ARITH_GvEv | (ARITH_OR << 3) | P_DATA16,
++                             count, TCG_AREG0, exit_hi);
++    } else {
++        tcg_out_modrm_offset(s, OPC_MOVZWL, flag, TCG_AREG0, exit_hi);
++        tgen_arithr(s, ARITH_OR, count, flag);
++    }
+     tcg_debug_assert(count == TCG_REG_EAX);
+     tcg_out8(s, 0xa9); /* test eax, imm32 */
+     tcg_out32(s, 0x80008000u);
+@@ -3973,6 +3980,7 @@
+ }
+
+ #include "native-bodies.inc"
++#include "x1-prewarm.inc"
+
+ int tcg_gen_code(TCGContext *s, TranslationBlock *tb)
+ {
+@@ -3981,8 +3989,8 @@
+     tb->iuwp_resume = 0;
+     tb->iuwp_input = tb->iuwp_skip = 0;
+     tb->iuwp_output[0] = tb->iuwp_output[1] = 0;
+-    if (s->native_in) {
+-        int result = iuwp_native_replay(s, tb);
++    if (s->native_in || x1_private_body(s)) {
++        int result = s->native_in ? iuwp_native_replay(s, tb) : x1_replay_body(s, tb);
+         if (result) return result;
+     }
+     int i, num_insns;
+@@ -4093,6 +4101,7 @@
+             }
+             tb->iuwp_resume = tcg_current_code_size(s);
+         }
++        if (s->uc->x1_poll) x1_metric(s, X1_M_compact_poll, 1);
+         x1_metric(s, X1_M_blocks, 1);
+         x1_metric(s, X1_M_insns, tb->size / 4);
+         uint64_t loop = s->ram_loop_mmu && !tb->iuwp_input ? iuwp_decode_ram_loop(s, tb) : 0;
+@@ -4134,6 +4143,8 @@
+
+         /* Require a fall-through writeback immediately before this exit.
+          * A label can introduce an alternate path without emitting bytes. */
++        if (opc == INDEX_op_iuwp_qmem && s->uc->x1_copy)
++            x1_mark_copy(s, op);
+         if (opc == INDEX_op_set_label) s->iuwp_store_end = NULL;
+         if (opc == INDEX_op_goto_tb && s->iuwp_store_end == s->code_ptr &&
+             s->iuwp_entry_poll) {
+@@ -4240,6 +4251,7 @@
+     }
+
+     if (s->native_out) iuwp_native_publish(s, tb, body_start);
++    else if (x1_private_body(s)) x1_record_body(s, tb, body_start);
+     /* flush instruction cache */
+     flush_icache_range((uintptr_t)s->code_buf, (uintptr_t)s->code_ptr);
+
+--- a/qemu/tcg/i386/tcg-target.inc.c
++++ b/qemu/tcg/i386/tcg-target.inc.c
+@@ -1723,6 +1723,7 @@
+ uint64_t iuwp_cas_mmu(CPUArchState *, target_ulong, TCGMemOpIdx, uintptr_t,
+                        uint64_t, uint64_t);
+ uint64_t iuwp_ldadd_mmu(CPUArchState *, target_ulong, TCGMemOpIdx, uintptr_t, uint64_t);
++#include "x1-copy.inc"
+ void iuwp_qmem_mmu(CPUArchState *, target_ulong, TCGMemOpIdx, uintptr_t, unsigned);
+ uint64_t iuwp_ldp_le_mmu(CPUArchState *, target_ulong, TCGMemOpIdx, uintptr_t, uint64_t *);
+ void iuwp_load_exit(CPUArchState *env, uintptr_t retaddr);
+@@ -1995,9 +1996,12 @@
+     if (l->iuwp_qmem) {
+         /* Both directions use the four load arguments and a descriptor.
+          * Vector state is in the CPU environment at every helper call. */
+-        tcg_out_sti(s, TCG_TYPE_I32, l->iuwp_qmem, TCG_REG_ESP,
+-                    TCG_TARGET_CALL_STACK_OFFSET);
++        unsigned desc = l->iuwp_qmem & ~X1_Q_COPY;
++        tcg_out_sti(s, TCG_TYPE_I32, desc, TCG_REG_ESP, TCG_TARGET_CALL_STACK_OFFSET);
+         tcg_out_call(s, (tcg_insn_unit *)iuwp_qmem_mmu);
++        /* The helper may clobber every volatile vector register. */
++        if ((l->iuwp_qmem & X1_Q_COPY) && !(desc & IUWP_Q_STORE))
++            x1_restore_copy(s, desc);
+         tcg_out_jmp(s, l->raddr);
+         return true;
+     }
+@@ -2467,10 +2471,19 @@
+     tcg_out_tlb_load(s, addr, 0, get_mmuidx(oi), MO_LEQ, count * 16, labels,
+                      store ? offsetof(CPUTLBEntry, addr_write)
+                            : offsetof(CPUTLBEntry, addr_read));
++    bool copy = (desc & X1_Q_COPY) != 0;
++    if (copy && store) x1_metric(s, X1_M_copy_bytes, count * 16);
+     for (unsigned i = 0; i < count; ++i) {
+         unsigned reg = iuwp_q_reg(desc, i);
+         int off = offsetof(CPUARMState, vfp.zregs[reg].d[0]);
+-        if (store) {
++        if (copy) {
++            if (store) {
++                x1_lane(s, OPC_MOVDQU_WxVx, i, TCG_REG_L1, addr, i * 16);
++            } else {
++                x1_lane(s, OPC_MOVDQU_VxWx, i, TCG_REG_L1, addr, i * 16);
++                x1_lane(s, OPC_MOVDQU_WxVx, i, TCG_AREG0, -1, off);
++            }
++        } else if (store) {
+             iuwp_move_q(s, OPC_MOVDQU_VxWx, TCG_AREG0, -1, off);
+             iuwp_move_q(s, OPC_MOVDQU_WxVx, TCG_REG_L1, addr, i * 16);
+         } else {
