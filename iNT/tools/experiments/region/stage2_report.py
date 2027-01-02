@@ -36,13 +36,17 @@ def median_interval(values):
 
 
 def checked(rows, cases, blocks=6, controls=4, seed=73019, replay=None):
-    plan = schedule(cases, blocks, controls, seed)
+    return checked_groups(rows, list(schedule(cases, blocks, controls, seed)), replay)
+
+
+def checked_groups(rows, plan, replay=None):
+    """Reject missing or reordered observations before computing any contrasts."""
     expected = [(n, block, case, order, host)
                 for n, (block, case, order) in enumerate(plan, 1) for host in order]
     if len(rows) != len(expected) or len({r["core"] for r in rows}) != 1:
         raise ValueError("Incomplete schedule or mixed affinity")
     if replay is not None:
-        if not replay or len(replay) % 2:
+        if not replay or len(replay) % 2 or any(len(order) != 2 for _, _, order in plan):
             raise ValueError("Expected a nonempty interval of complete pairs")
         start = 2 * (int(replay[0]["pair"]) - 1)
         end = start + len(replay)
@@ -50,7 +54,7 @@ def checked(rows, cases, blocks=6, controls=4, seed=73019, replay=None):
             raise ValueError("Replay outside the original schedule")
         # Validate the full original run before making a separate sensitivity
         # estimate. Never mix faster individual measurements from each pair.
-        checked(rows, cases, blocks, controls, seed)
+        checked_groups(rows, plan)
         if any(r["core"] != rows[0]["core"] for r in replay):
             raise ValueError("Mixed replay affinity")
         rows = rows[:start] + replay + rows[end:]
@@ -98,12 +102,12 @@ def stable(pair):
             abs(float(a["system_other_pct"]) - float(b["system_other_pct"])) <= LOAD_LIMIT)
 
 
-def verify_logs(rows, cases, folder):
+def verify_logs(rows, cases, folder, allowed="UBRW"):
     """Optional independent reparse of local logs. No logs or app payloads are published."""
     by_name = {case["name"]: case for case in cases}
     for row in rows:
         n, host = int(row["pair"]), row["host"]
-        if host not in {"U", "B", "R", "W"}:
+        if len(host) != 1 or host not in allowed:
             raise ValueError("Unknown engine")
         path = folder / f"{n}-{host}.log"
         marks, state, font = parse(path.read_text(encoding="utf-8"), markers_only=True)

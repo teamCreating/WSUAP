@@ -122,6 +122,13 @@ def run(args):
     paths = dict(B=args.region, R=args.region, U=args.unicorn, W=args.wsm)
     if len({p.resolve(strict=True) for p in paths.values()}) != 3:
         raise ValueError("Use distinct engines")
+    plan = list(schedule(cases, args.blocks, args.controls, args.seed))
+    settings = {k: {**switches("O"), "IUWP_X1_STAGE2": str(int(k == "R"))} for k in paths}
+    collect(args, cases, paths, plan, settings)
+
+
+def collect(args, cases, paths, plan, settings):
+    """Run a predeclared sequence of small groups with unique labels in each group."""
     files = set(paths.values()) | {args.launcher, args.cases, args.wsm.with_name("iuwp_wsm.dll"),
                                    args.unicorn.parent / "Runtime" / "iUWPUIKit.dylib"}
     files.update(path.parent / "iuwp_phase3.dll" for path in paths.values()
@@ -131,11 +138,12 @@ def run(args):
     args.output.mkdir(parents=True, exist_ok=False)
     observer = Timing(args.core)
     args.markers_only = True
-    plan = list(schedule(cases, args.blocks, args.controls, args.seed))
     if args.replay and not 1 <= args.replay[0] <= args.replay[1] <= len(plan):
         raise ValueError("Replay requires whole pairs within the original schedule")
     meta = dict(blocks=args.blocks, controls=args.controls, seed=args.seed, core=args.core,
-                replay=args.replay, hashes={str(k): v for k, v in hashes.items()})
+                replay=args.replay, hashes={str(k): v for k, v in hashes.items()},
+                settings=settings, hosts={k: str(p) for k, p in paths.items()},
+                groups=[(b, c["name"], order) for b, c, order in plan])
     (args.output / "plan.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with (args.output / "samples.csv").open("x", encoding="utf-8", newline="") as stream:
         writer = None
@@ -145,8 +153,7 @@ def run(args):
             for key in order:
                 log = args.output / f"{pair}-{key}.log"
                 when = datetime.now().astimezone().isoformat(timespec="seconds")
-                settings = {**switches("O"), "IUWP_X1_STAGE2": str(int(key == "R"))}
-                _, frames, rgb = record(args, case, paths[key], log, settings, run=observer)
+                _, frames, rgb = record(args, case, paths[key], log, settings[key], run=observer)
                 marks, state, font = parse(log.read_text(encoding="utf-8"), True)
                 durations = dict(intervals(case, marks, True, True))
                 row = dict(pair=pair, block=block, case=case["name"], order=order, host=key,

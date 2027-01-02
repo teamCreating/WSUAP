@@ -40,6 +40,7 @@ static bool x1_metadata_loop(DisasContext *s, unsigned cond, uint64_t addr)
     x1_gpr(b, 0x8b, X1_RIGHT, index);
     X1_OP(0x4f, 0x8d, 0x04, 0xc8);                 /* lea r8,[r8+r9*8] */
     x1_translate_field(b, &k, false);
+    b->label[L_RESOLVED] = b->size;
     x1_charge(b, &k, 1, 7, L_SLOW);
     X1_OP(0x4d, 0x8b, 0x00);
     x1_gpr(b, 0x89, X1_LEFT, item);
@@ -65,7 +66,25 @@ static bool x1_metadata_loop(DisasContext *s, unsigned cond, uint64_t addr)
     x1_trace_metric(b, X1_M_tier_poll, 1);
     x1_jump(b, 0, L_CMP);
     b->label[L_MEMORY] = b->size;
+    /* The direct slot may just have been displaced by code or a second
+     * array. Check only live, plain, aligned reads in this MMU's victim
+     * TLB. Do not change replacement order or retain host addresses. */
+    QEMU_BUILD_BUG_ON(sizeof(CPUTLBEntry) > INT8_MAX);
+    X1_OP(0x4c, 0x8d, 0x89);                       /* lea r9,[rcx+vtable] */
+    x1_u32(b, offsetof(ArchCPU, neg.tlb.d) - offsetof(ArchCPU, env) +
+              get_mem_index(s) * sizeof(CPUTLBDesc) + offsetof(CPUTLBDesc, vtable));
+    X1_OP(0x41, 0xbb); x1_u32(b, CPU_VTLB_SIZE);
+    b->label[L_SCAN] = b->size;
+    X1_OP(0x4d, 0x3b, 0x51, offsetof(CPUTLBEntry, addr_read));
+    x1_jump(b, 0x84, L_VICTIM);
+    X1_OP(0x49, 0x83, 0xc1, sizeof(CPUTLBEntry), 0x41, 0xff, 0xcb);
+    x1_jump(b, 0x85, L_SCAN);
     x1_trace_metric(b, X1_M_metadata_retry, 1);
+    x1_jump(b, 0, L_CMP);
+    b->label[L_VICTIM] = b->size;
+    X1_OP(0x4d, 0x03, 0x41, offsetof(CPUTLBEntry, addend));
+    x1_trace_metric(b, X1_M_metadata_victim, 1);
+    x1_jump(b, 0, L_RESOLVED);
     b->label[L_CMP] = b->size;
     x1_exit_id(b, X1_RETRY);
     b->label[L_DONE] = b->size;

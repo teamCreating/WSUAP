@@ -5,7 +5,8 @@
  * the exit number. No nonvolatile register is touched.
  */
 enum X1Label {
-    L_HIT, L_HIT_STOP, L_ZERO, L_SLOW, L_CMP, L_FLAGS, L_DONE, L_MEMORY, L_COUNT
+    L_HIT, L_HIT_STOP, L_ZERO, L_SLOW, L_CMP, L_FLAGS, L_DONE, L_MEMORY,
+    L_SCAN, L_VICTIM, L_RESOLVED, L_COUNT
 };
 typedef struct {
     uint8_t *bytes;
@@ -212,13 +213,25 @@ static unsigned x1_generate_field(uint8_t *out, const X1Key *k)
         x1_charge(b, k, 1, 4, L_SLOW);
         x1_gpr(b, 0x8b, X1_RIGHT, old);
         x1_gpr(b, 0x8b, X1_TMP, second & 31);
+        if (k->kind == X1_ARC) {
+            x1_count(b, X1_CAS);
+            x1_trace_metric(b, X1_M_leaf_store, 1);
+        }
         X1_OP(0x4c, 0x89, 0xc8,                      /* rax = saved value */
-              0xf0, 0x4d, 0x0f, 0xb1, 0x10,          /* lock cmpxchg [r8],r10 */
-              0x49, 0x89, 0xc0);                     /* r8 = observed */
-        x1_gpr(b, 0x89, X1_LEFT, tmp);
-        x1_count(b, X1_CAS);
-        X1_OP(0x4d, 0x29, 0xc8);                     /* cmp observed,saved */
-        if (k->kind == X1_ARC) x1_jump(b, 0x84, L_HIT);
+              0xf0, 0x4d, 0x0f, 0xb1, 0x10);         /* lock cmpxchg [r8],r10 */
+        if (k->kind == X1_ARC) {
+            /* MOV preserves the hardware equality result. On a mismatch
+             * ARM CMP needs observed - saved, the reverse of CMPXCHG. */
+            X1_OP(0x48, 0x89, 0x81);
+            x1_u32(b, offsetof(CPUARMState, xregs) + tmp * 8);
+            x1_jump(b, 0x84, L_HIT);
+        }
+        X1_OP(0x49, 0x89, 0xc0);                     /* r8 = observed */
+        if (k->kind != X1_ARC) {
+            x1_gpr(b, 0x89, X1_LEFT, tmp);
+            x1_count(b, X1_CAS);
+        }
+        X1_OP(0x4d, 0x29, 0xc8);                     /* compare observed,saved */
         x1_sub_flags(b, k);
         /* x1_sub_flags ends in OR of the two halves of the difference. */
         if (k->kind != X1_ARC) x1_jump(b, 0x84, L_HIT);

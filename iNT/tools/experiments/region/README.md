@@ -91,6 +91,13 @@ Run [stage1_report.py](stage1_report.py) separately with `--stage2`
 or `--defaults` to see which paths ran. The [additional cases](stage2_cases.json)
 exercise decimal input and a SwiftUI appearance change.
 
+The [P3–P6 follow-up](../../../../docs/ios-x1-tuning.md) isolates the
+original switches and compares revised X1 with both original configurations
+and external engines. [tuning_runs.py](tuning_runs.py) records the run plan,
+input hashes, job CPU time and background load. [tuning_report.py](tuning_report.py)
+checks the complete schedule before forming paired contrasts. Use the
+[small loops](bench-tuning.c) separately to check which paths a change affects.
+
 ## Earlier standalone X1 / X2 experiments
 
 在 Windows x64 仓库根目录运行。需先用项目构建脚本准备 Zig 0.14.1 和

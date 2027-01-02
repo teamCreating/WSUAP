@@ -122,6 +122,13 @@ class StageTwo(unittest.TestCase):
         good = list(log())
         last = list(flow_rows(CASES[0], "\n".join(good)))[-1]
         self.assertEqual((last["charged"], last["region_slots"]), (7 * 64, 7 * 14))
+        def with_victims(n):
+            return "\n".join(line + f" metadata_victim={n * (i // 3 + 1)}"
+                             if line.startswith("iNTX1 ") else line for i, line in enumerate(good))
+        tuned = list(flow_rows(CASES[0], with_victims(1)))[-1]
+        self.assertEqual(tuned["metadata_victim"], tuned["metadata"])
+        with self.assertRaises(ValueError):
+            list(flow_rows(CASES[0], with_victims(2)))
         for key in ("pic_hit", "arc_equal", "witness_tail", "hot_tail"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 list(flow_rows(CASES[0], "\n".join(log(**{key: 0}))))

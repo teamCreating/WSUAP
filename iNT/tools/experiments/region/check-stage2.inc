@@ -95,6 +95,27 @@ static void hot_split(unsigned kind, bool profile) {
     OK(uc_close(uc));
 }
 
+static void linked_return(bool profile) {
+    // A plain short return already has two link slots. Even a hot site
+    // should keep them, without promoting or invoking the fused PIC.
+    const uint32_t code[] = {0xb5000060, 0xd2800022, 0xd65f03c0, 0x14000001};
+    uc_engine *uc = open_engine(PAGE, code, sizeof code);
+    iuwp_enable_identity_ram(uc);
+    put(uc, R0, 0);
+    put(uc, UC_ARM64_REG_X30, CODE + 12);
+    for (unsigned i = 0; i < X1_THRESHOLD + 10; ++i) {
+        put(uc, R2, 0);
+        OK(uc_emu_start(uc, CODE, CODE + sizeof code, 0, 0));
+        REQUIRE(get(uc, R2) == 1);
+    }
+    if (profile) {
+        uint64_t c[X1_METRICS_COUNT];
+        flow(uc, c);
+        REQUIRE(!c[X1_M_promote] && !c[X1_M_returns]);
+    }
+    OK(uc_close(uc));
+}
+
 static void predicted_return(bool profile) {
     const uint32_t code[] = {0x37000090, 0xaa1003e0, 0xd2800001, 0xd65f03c0,
                              0x14000001, 0x14000001, 0xd503201f, 0x14000001};
@@ -182,6 +203,14 @@ static void stage2_case(unsigned kind, unsigned mode, unsigned seed, bool profil
     };
     uint32_t *code = kind == 0 ? meta : kind == 1 ? witness : arc;
     unsigned bytes = kind == 0 ? sizeof meta : kind == 1 ? sizeof witness : sizeof arc;
+    uint32_t conflict[1 + sizeof meta / sizeof *meta];
+    if (mode == 6) {
+        conflict[0] = meta[0];
+        memcpy(conflict + 1, meta, sizeof meta);
+        conflict[1] = 0xf94000a3; // LDR X3,[X5] displaces [X1] before the guard
+        code = conflict;
+        bytes = sizeof conflict;
+    }
     if (mode == 3) {
         meta[4] ^= 9u << 10; // different rotate distance
         meta[5] ^= 7u << 10;
@@ -206,6 +235,11 @@ static void stage2_case(unsigned kind, unsigned mode, unsigned seed, bool profil
         put(uc, UC_ARM64_REG_X30, end);
         put(uc, R1, DATA);
         put(uc, R0 + 5, DATA);
+        if (mode == 6) {
+            uint64_t alias = DATA + (UINT64_C(1) << 30);
+            OK(uc_mem_map(uc, alias, PAGE, UC_PROT_READ));
+            put(uc, R0 + 5, alias);
+        }
         put(uc, R0 + 8, DATA + (mode == 2 ? 8 : 0));
         put(uc, R0 + 9, kind == 2 ? 7 : UINT64_MAX - 6);
         put(uc, R0 + 10, mode == 1 ? 2 : 7);
@@ -240,6 +274,16 @@ static void stage2_case(unsigned kind, unsigned mode, unsigned seed, bool profil
                 REQUIRE(!c[X1_M_arc_return] && !c[X1_M_metadata] && !c[X1_M_witness]);
             if (mode == 2 && !kind) REQUIRE(c[X1_M_metadata_retry]);
             if (mode == 5) REQUIRE(!c[X1_M_metadata] && !c[X1_M_metadata_retry]);
+            if (mode == 6) REQUIRE(c[X1_M_metadata_victim] && c[X1_M_metadata] == 5);
+        }
+        if (mode == 6 && !seed) {
+            // Enter the previously translated guard without either warm
+            // load. A stale victim entry would hide this guest fault.
+            OK(uc_mem_unmap(uc, DATA, PAGE));
+            put(uc, R0 + 11, 0);
+            put(uc, R0 + 12, 1);
+            REQUIRE(uc_emu_start(uc, CODE + 8, end, 0, 0) == UC_ERR_READ_UNMAPPED);
+            REQUIRE(get(uc, UC_ARM64_REG_PC) == CODE + 16 && !get(uc, R0 + 11));
         }
         OK(uc_close(uc));
     }
@@ -270,9 +314,10 @@ static void check_stage2(void) {
         hot_edge(true, profile);
         for (unsigned kind = 0; kind < 3; ++kind) hot_split(kind, profile);
         message_targets(profile);
+        linked_return(profile);
         predicted_return(profile);
         for (unsigned kind = 0; kind < 3; ++kind)
-            for (unsigned mode = 0; mode < (kind == 0 ? 6u : 5u); ++mode)
+            for (unsigned mode = 0; mode < (kind == 0 ? 7u : 5u); ++mode)
                 for (unsigned i = 0; i < sizeof seeds / sizeof *seeds; ++i) {
                     stage2_case(kind, mode, seeds[i], profile);
                     ++n;

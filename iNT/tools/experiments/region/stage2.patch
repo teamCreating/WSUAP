@@ -121,36 +121,34 @@
  static void disas_comp_b_imm(DisasContext *s, uint32_t insn)
  {
      TCGContext *tcg_ctx = s->uc->tcg_ctx;
-@@ -1400,9 +1402,9 @@
+@@ -1400,9 +1402,7 @@
      tcg_gen_brcondi_i64(tcg_ctx, op ? TCG_COND_NE : TCG_COND_EQ,
                          tcg_cmp, 0, label_match);
 
 -    gen_goto_tb(s, 0, s->base.pc_next);
-+    x1_edge(s, 0, s->base.pc_next, insn);
-     gen_set_label(tcg_ctx, label_match);
+-    gen_set_label(tcg_ctx, label_match);
 -    gen_goto_tb(s, 1, addr);
-+    x1_edge(s, 1, addr, insn);
++    x1_edges(s, addr, insn, label_match);
  }
 
  /* Test and branch (immediate)
-@@ -1432,12 +1434,11 @@
+@@ -1432,12 +1432,9 @@
      tcg_gen_brcondi_i64(tcg_ctx, op ? TCG_COND_NE : TCG_COND_EQ,
                          tcg_cmp, 0, label_match);
      tcg_temp_free_i64(tcg_ctx, tcg_cmp);
 -    gen_goto_tb(s, 0, s->base.pc_next);
-+    x1_edge(s, 0, s->base.pc_next, insn);
-     gen_set_label(tcg_ctx, label_match);
+-    gen_set_label(tcg_ctx, label_match);
 -    gen_goto_tb(s, 1, addr);
 -}
 -
 -#include "lookup.inc"
-+    x1_edge(s, 1, addr, insn);
++    x1_edges(s, addr, insn, label_match);
 +}
 +
 
  /* Conditional branch (immediate)
   *  31           25  24  23                  5   4  3    0
-@@ -1462,6 +1463,7 @@
+@@ -1462,6 +1459,7 @@
      if ((cond == 1 && lookup_region_emit(s, addr)) || x1_field_region(s, cond, addr)) {
          return;
      }
@@ -158,15 +156,14 @@
      if (cond < 0x0e) {
          /* genuinely conditional branches */
          TCGLabel *label_match = gen_new_label(tcg_ctx);
-@@ -1502,9 +1504,9 @@
+@@ -1502,9 +1500,7 @@
          } else {
              arm_gen_test_cc(tcg_ctx, cond, label_match);
          }
 -        gen_goto_tb(s, 0, s->base.pc_next);
-+        x1_edge(s, 0, s->base.pc_next, insn);
-         gen_set_label(tcg_ctx, label_match);
+-        gen_set_label(tcg_ctx, label_match);
 -        gen_goto_tb(s, 1, addr);
-+        x1_edge(s, 1, addr, insn);
++        x1_edges(s, addr, insn, label_match);
      } else {
          /* 0xe and 0xf are both "always" conditions */
          gen_goto_tb(s, 0, addr);
@@ -200,11 +197,12 @@
 
 --- a/qemu/accel/tcg/tcg-runtime.h
 +++ b/qemu/accel/tcg/tcg-runtime.h
-@@ -26,6 +26,7 @@
+@@ -26,6 +26,8 @@
 
  DEF_HELPER_FLAGS_1(lookup_tb_ptr, TCG_CALL_NO_WG_SE, ptr, env)
  DEF_HELPER_2(iuwp_profile_lookup, ptr, env, i32)
-+DEF_HELPER_3(x1_target, ptr, env, i64, i32)
++DEF_HELPER_FLAGS_2(x1_message_target, TCG_CALL_NO_WG, ptr, env, i64)
++DEF_HELPER_FLAGS_2(x1_return_target, TCG_CALL_NO_WG, ptr, env, i64)
 
  DEF_HELPER_FLAGS_1(exit_atomic, TCG_CALL_NO_WG, noreturn, env)
 
@@ -221,7 +219,7 @@
      return iuwp_lookup(env, NULL);
 --- a/qemu/tcg/tcg-op.c
 +++ b/qemu/tcg/tcg-op.c
-@@ -2776,7 +2776,18 @@
+@@ -2776,7 +2776,21 @@
          TCGv_ptr ptr;
 
          ptr = tcg_temp_new_ptr(tcg_ctx);
@@ -230,10 +228,13 @@
 +            tcg_ctx->uc->x1_pic && tcg_ctx->iuwp_entry_poll &&
 +            !tcg_ctx->native_in && !tcg_ctx->native_out &&
 +            (!tcg_ctx->uc->iuwp_dispatch_stats || tcg_ctx->uc->x1_profile)) {
-+            TCGv_i64 site = tcg_const_i64(tcg_ctx, tcg_ctx->lookup.site);
-+            TCGv_i32 type = tcg_const_i32(tcg_ctx, kind);
-+            gen_helper_x1_target(tcg_ctx, ptr, tcg_ctx->cpu_env, site, type);
-+            tcg_temp_free_i32(tcg_ctx, type);
++            uint64_t pc = tcg_ctx->lookup.site;
++            TCGv_i64 site = tcg_const_i64(tcg_ctx, (pc >> 2) ^ (pc >> 14));
++            if (kind == X1_MESSAGE) {
++                gen_helper_x1_message_target(tcg_ctx, ptr, tcg_ctx->cpu_env, site);
++            } else {
++                gen_helper_x1_return_target(tcg_ctx, ptr, tcg_ctx->cpu_env, site);
++            }
 +            tcg_temp_free_i64(tcg_ctx, site);
 +        } else if (tcg_ctx->uc->iuwp_dispatch_stats) {
 +            if (kind == X1_RETURN) kind = 3;

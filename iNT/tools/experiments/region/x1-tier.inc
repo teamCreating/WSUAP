@@ -97,16 +97,25 @@ static bool x1_test(uint32_t w)
     return (w & 0x7c000000u) == 0x34000000u && (w & 31) != 31;
 }
 
-static bool x1_decode_tail(DisasContext *s, uint64_t dest, uint32_t head, X1Tail *tail)
+static uint64_t x1_test_mask(uint32_t word)
+{
+    if (word & (1u << 25))
+        return UINT64_C(1) << (((word >> 26) & 32) | ((word >> 19) & 31));
+    return word >> 31 ? UINT64_MAX : UINT32_MAX;
+}
+
+static bool x1_decode_tail(DisasContext *s, const uint8_t *current,
+                           uint64_t dest, uint32_t head, X1Tail *tail)
 {
     uc_engine *uc = s->uc;
-    const uint8_t *p = x1_next_bytes(s, dest, 1);
-    if (!p) return false;
+    if (dest < s->base.pc_next || (dest & 3) ||
+        ((dest ^ s->pc_curr) & TARGET_PAGE_MASK)) return false;
+    const uint8_t *p = current + (dest - s->pc_curr);
     for (unsigned i = 0; i <= ARRAY_SIZE(tail->op); ++i) {
         uint64_t pc = dest + 4 * i;
-        if (((pc ^ dest) & TARGET_PAGE_MASK) || x1_visible(uc, pc)) return false;
+        if ((pc ^ dest) & TARGET_PAGE_MASK) return false;
         uint32_t w = ldl_le_p(p + 4 * i);
-        if (w == 0xd65f03c0u || (w >> 26) == 5 || x1_test(w)) {
+        if (w == 0xd65f03c0u || x1_test(w)) {
             if (!i && !x1_test(w)) return false;
             tail->terminal = w;
             tail->count = i + 1;
@@ -116,7 +125,15 @@ static bool x1_decode_tail(DisasContext *s, uint64_t dest, uint32_t head, X1Tail
                 (tail->op[0] & 0xffe0ffffu) == 0xaa0003e0u &&
                 ((tail->op[0] >> 16) & 31) == (head & 31) &&
                 tail->op[1] == 0xd2800001u && w == 0xd65f03c0u;
-            return i || (x1_test(head) && (head & 31) == (w & 31));
+            /* Standalone RET has two patchable slots. Don't replace it
+             * with a helper or retrain trivial direct jumps. Prioritize
+             * provable branches and multi-op conditional tails. */
+            if (tail->witness && uc->x1_metadata) return true;
+            if (!uc->x1_hot || !x1_test(w)) return false;
+            if (!i) return x1_test(head) && (head & 31) == (w & 31) &&
+                           x1_test_mask(head) == x1_test_mask(w);
+            return i >= 2 || ((tail->op[0] & 0x7f80001fu) ==
+                              (0x52800000u | (w & 31)));
         }
         if (i == ARRAY_SIZE(tail->op) || (w & 31) == 31) return false;
         bool move = (w & 0x7fe0ffe0u) == 0x2a0003e0u && ((w >> 16) & 31) != 31;
@@ -127,13 +144,6 @@ static bool x1_decode_tail(DisasContext *s, uint64_t dest, uint32_t head, X1Tail
         tail->op[i] = w;
     }
     return false;
-}
-
-static uint64_t x1_test_mask(uint32_t word)
-{
-    if (word & (1u << 25))
-        return UINT64_C(1) << (((word >> 26) & 32) | ((word >> 19) & 31));
-    return word >> 31 ? UINT64_MAX : UINT32_MAX;
 }
 
 static void x1_inline(DisasContext *s, unsigned edge, uint64_t dest, uint32_t head,
@@ -191,8 +201,6 @@ static void x1_inline(DisasContext *s, unsigned edge, uint64_t dest, uint32_t he
     uint32_t w = tail->terminal;
     if (w == 0xd65f03c0u) {
         x1_return(s);
-    } else if (w >> 26 == 5) {
-        gen_goto_tb(s, edge, pc + sextract32(w, 0, 26) * 4);
     } else {
         unsigned r = w & 31;
         uint64_t mask = x1_test_mask(w);
@@ -220,12 +228,18 @@ static void x1_inline(DisasContext *s, unsigned edge, uint64_t dest, uint32_t he
     x1_leave(t, dest);
 }
 
-static void x1_edge(DisasContext *s, unsigned edge, uint64_t dest, uint32_t head)
+static void x1_edge(DisasContext *s, const uint8_t *current, unsigned edge,
+                    uint64_t dest, uint32_t head)
 {
     uc_engine *uc = s->uc;
     X1Tail tail = {0};
-    if ((uc->x1_hot || uc->x1_metadata) && x1_admit(s) &&
-        x1_decode_tail(s, dest, head, &tail)) {
+    if (current && x1_decode_tail(s, current, dest, head, &tail)) {
+        for (unsigned i = 0; i < tail.count; ++i) {
+            if (x1_visible(uc, dest + 4 * i)) {
+                gen_goto_tb(s, edge, dest);
+                return;
+            }
+        }
         TranslationBlock *tb = s->base.tb;
         if (uc->x1_metadata && tail.witness) {
             x1_inline(s, edge, dest, head, &tail, true);
@@ -246,4 +260,22 @@ static void x1_edge(DisasContext *s, unsigned edge, uint64_t dest, uint32_t head
         }
     }
     gen_goto_tb(s, edge, dest);
+}
+
+/* Both successors share one admission and non-faulting code translation.
+ * Only a low-bit guard can start a witness when P3 is disabled. */
+static void x1_edges(DisasContext *s, uint64_t addr, uint32_t head, TCGLabel *match)
+{
+    uc_engine *uc = s->uc;
+    const uint8_t *current = NULL;
+    if ((uc->x1_hot || (uc->x1_metadata && (head & 0xfef80000u) == 0x36000000u)) &&
+        !((s->pc_curr ^ s->base.tb->pc) & TARGET_PAGE_MASK) &&
+        s->base.pc_next > s->pc_curr && x1_admit(s)) {
+        CPUARMState *env = uc->cpu->env_ptr;
+        current = tlb_vaddr_to_host(env, s->pc_curr, MMU_INST_FETCH,
+                                    cpu_mmu_index(env, true));
+    }
+    x1_edge(s, current, 0, s->base.pc_next, head);
+    gen_set_label(uc->tcg_ctx, match);
+    x1_edge(s, current, 1, addr, head);
 }

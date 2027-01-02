@@ -18,6 +18,7 @@ memory_exit lookup_slow auth_exit promoted""".split())
 STAGE2 = set("""promote hot_compile hot_taken hot_fall hot_constant hot_elide hot_tail
 tier_poll arc_equal arc_return pic pic_hit predicted returns messages message_hit
 metadata metadata_retry witness witness_tail""".split())
+TUNED = {"metadata_victim"}
 
 
 def snapshots(text):
@@ -34,7 +35,7 @@ def snapshots(text):
             if key in point or not value.isdecimal():
                 raise ValueError("Invalid counter")
             point[key] = int(value)
-        if point.keys() not in (FIELDS, FIELDS | STAGE2) or (
+        if point.keys() not in (FIELDS, FIELDS | STAGE2, FIELDS | STAGE2 | TUNED) or (
                 readings and (point.keys() != readings[-1].keys() or
                               any(point[k] < readings[-1][k] for k in point))):
             raise ValueError("Missing or decreasing counter")
@@ -43,6 +44,9 @@ def snapshots(text):
         prior = readings[-1] if readings else Counter()
         if "pic" in point:
             d = {k: point[k] - prior[k] for k in STAGE2 | {"cas"}}
+            if "metadata_victim" in point and (
+                    point["metadata_victim"] - prior["metadata_victim"] > d["metadata"] + d["tier_poll"]):
+                raise ValueError("Unaccounted metadata victim hit")
             if not (d["message_hit"] <= d["messages"] <= d["pic"] and
                     d["predicted"] <= d["returns"] <= d["pic"] and
                     d["predicted"] + d["message_hit"] <= d["pic_hit"] <= d["pic"] and
@@ -170,7 +174,7 @@ def main():
         if (args.defaults or args.stage2) and any(
                 r["trace"] or r["load_fast"] or r["store_fast"] or r["atomic_fast"] for r in rows):
             raise ValueError("Unexpected stage one fast path")
-        if args.defaults and any(r.get(k) for r in rows for k in STAGE2):
+        if args.defaults and any(r.get(k) for r in rows for k in STAGE2 | TUNED):
             raise ValueError("Unexpected stage two activity in defaults control")
         if args.stage2 and any(not STAGE2.issubset(r) for r in rows):
             raise ValueError("Missing stage two instrumentation")
