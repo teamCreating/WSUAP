@@ -6446,3 +6446,9 @@ Merged the upstream alpha status notice with X1 stage one in an isolated checkou
 Pinned teamCreating/wsm at d3c2631 in the root wsmyushu submodule and retained the existing CLI tree. A build-time patch adds the shared platform picker to a private copy of the upstream launcher. Each platform owns its native windows and session lifetime so switching preserves the iOS application library and WSM instance, firmware and tray workflows. Block installer replacement while WSM windows are active. Updated CI, build options, documentation and UI automation.
 
 Built the Rust workspace and both native launchers, reusing graphics binaries from matching vGPU sources. Verified the assembled Launcher-Dual build, reciprocal switching, tray restoration, upstream launcher tests, simulated multi-guest sessions and iOS storage, capabilities, IPA library and TapLamp on Unicorn, Dynarmic and X1. Stabilized UI tests by waiting for guest initialization and focusing the backend selector. A real macOS boot, installer replacement and MSIX packaging remain untested.
+
+## 2027-01-02 21:02:43 UTC+08:00 — Remove old local test and packaging outputs
+
+Removed 25 isolated WinUI test profiles, eight staging and verification directories from releases 0.1.2 through 0.1.4, a temporary boot test volume and 31 experiment volume copies under .local/exp-ab, p0 and ro-ab. The experiment scripts recreate the copies from launcher-stock. Kept the source volume, separate reports and logs, release packages, firmware, worktrees and active builds.
+
+Verified the selected paths were gone and the launcher-stock boot metadata remained. Free space on C increased from 2.05 to 37.39 GiB during cleanup. Only this record is tracked. No product code changed.
